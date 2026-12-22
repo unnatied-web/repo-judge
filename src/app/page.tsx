@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { AuditReport } from '@/lib/types';
 import AuditMetrics from '@/components/AuditMetrics';
+import SecurityChecklist from '@/components/SecurityChecklist';
 import AIVerdictCard from '@/components/AIVerdictCard';
 import DependencyGraph from '@/components/DependencyGraph';
 
@@ -36,6 +37,11 @@ const PIPELINE_ITEMS = [
     name: 'Rolling-Hash Clone Scanner',
     detail: 'Detects copy-pasted 5-line normalized blocks using Rabin-Karp hashing.',
     tag: 'O(N)',
+  },
+  {
+    name: 'DevSecOps Security & Entropy Gate',
+    detail: 'Traces sensitive docs, leaked API keys (Shannon entropy), client bundle leaks, XSS/SQLi, and open zones.',
+    tag: 'SAST + H(X)',
   },
   {
     name: 'Commit-Versioned LRU Cache + Cloud AI',
@@ -153,7 +159,7 @@ export default function HomePage() {
                 color: 'var(--success-fg)',
               }}
             >
-              Static DSA + Cloud AI
+              Static DSA + Security + AI
             </span>
           </div>
 
@@ -268,10 +274,10 @@ export default function HomePage() {
               style={{ color: 'var(--accent-fg)' }}
             />
             <p className="mt-3 text-sm font-semibold text-[var(--fg-default)]">
-              Fetching tree and running static DSA checks…
+              Fetching tree and running static DSA &amp; security checks…
             </p>
             <p className="mt-1 font-mono text-xs text-[var(--fg-muted)]">
-              3-color DFS · Entry-point BFS · AST traversal · Rolling hash · Hygiene
+              3-color DFS · Entry-point BFS · AST traversal · Rolling hash · DevSecOps Gate
             </p>
           </div>
         ) : report ? (
@@ -281,6 +287,7 @@ export default function HomePage() {
             }`}
           >
             <AuditMetrics report={report} />
+            <SecurityChecklist security={report.security} />
             <AIVerdictCard
               aiVerdict={report.aiVerdict}
               includeAI={lastIncludeAI}
@@ -289,14 +296,14 @@ export default function HomePage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]">
-            {/* Left: GitHub Box listing the 5 DSA checks */}
+            {/* Left: GitHub Box listing the 6 analysis checks */}
             <section className="overflow-hidden rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]">
               <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-2.5">
                 <h2 className="text-sm font-semibold text-[var(--fg-default)]">
-                  Static Analysis Engine
+                  Static Analysis &amp; Security Engine
                 </h2>
                 <span className="font-mono text-xs text-[var(--fg-muted)]">
-                  5 DSA modules
+                  6 analysis modules
                 </span>
               </div>
 
