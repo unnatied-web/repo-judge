@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-inset: #010409;
+  --bg-canvas: #0d1117;
+  --bg-subtle: #151b23;
+  --bg-control: #212830;
+  --bg-control-hover: #262c36;
+  --border-default: #30363d;
+  --border-muted: #21262d;
+  --fg-default: #e6edf3;
+  --fg-muted: #8b949e;
+  --fg-subtle: #6e7681;
+  --btn-primary-bg: #238636;
+  --btn-primary-hover: #2ea043;
+  --btn-primary-border: rgba(240, 246, 252, 0.1);
+  --accent-fg: #4493f8;
+  --accent-emphasis: #1f6feb;
+  --accent-subtle: rgba(56, 139, 253, 0.15);
+  --success-fg: #3fb950;
+  --success-subtle: rgba(46, 160, 67, 0.15);
+  --success-border: rgba(63, 185, 80, 0.4);
+  --attention-fg: #d29922;
+  --attention-subtle: rgba(187, 128, 9, 0.15);
+  --attention-border: rgba(210, 153, 34, 0.4);
+  --danger-fg: #f85149;
+  --danger-subtle: rgba(248, 81, 73, 0.15);
+  --danger-border: rgba(248, 81, 73, 0.4);
+  --canvas-dot: #21262d;
+  --edge-default: #6e7681;
+}
+
+@theme inline {
+  --color-background: var(--bg-canvas);
+  --color-foreground: var(--fg-default);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--fg-default);
+    font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  }
+}
+
+.react-flow__controls {
+  border: 1px solid var(--border-default) !important;
+  border-radius: 6px !important;
+  overflow: hidden;
+  box-shadow: none !important;
+}
+
+.react-flow__controls-button {
+  background-color: var(--bg-subtle) !important;
+  border-bottom: 1px solid var(--border-muted) !important;
+  color: var(--fg-default) !important;
+  fill: var(--fg-default) !important;
+}
+
+.react-flow__controls-button:hover {
+  background-color: var(--bg-control-hover) !important;
+}
+
+.react-flow__controls-button:last-child {
+  border-bottom: none !important;
+}
+
+.react-flow__attribution {
+  background-color: var(--bg-subtle) !important;
+  color: var(--fg-muted) !important;
+  border-top-left-radius: 6px;
+  border-top: 1px solid var(--border-muted);
+  border-left: 1px solid var(--border-muted);
+}
+
+.react-flow__attribution a {
+  color: var(--fg-muted) !important;
+}

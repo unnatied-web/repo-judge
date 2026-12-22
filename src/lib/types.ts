@@ -1,0 +1,135 @@
+export type SupportedLanguage =
+  | 'ts'
+  | 'tsx'
+  | 'js'
+  | 'jsx'
+  | 'py'
+  | 'java'
+  | 'other';
+
+export interface SourceFile {
+  path: string; // normalized POSIX path, e.g. "src/lib/scorer.ts"
+  content: string;
+  language: SupportedLanguage;
+  lineCount: number;
+}
+
+export interface DependencyEdge {
+  source: string;
+  target: string;
+  isCycle: boolean;
+}
+
+export interface GraphNodeReport {
+  path: string;
+  inDegree: number;
+  outDegree: number;
+  isEntryPoint: boolean;
+  isOrphan: boolean;
+  inCycle: boolean;
+}
+
+export interface DependencyGraphResult {
+  nodes: GraphNodeReport[];
+  edges: DependencyEdge[];
+  cycles: string[][];
+  orphans: string[];
+}
+
+export interface FileComplexity {
+  path: string;
+  language: SupportedLanguage;
+  analysisMode: 'ast' | 'heuristic';
+  cyclomaticComplexity: number;
+  maxNestingDepth: number;
+  lineCount: number;
+  fanIn: number;
+  fanOut: number;
+  offenderScore: number;
+}
+
+export interface DuplicateSample {
+  fileA: string;
+  fileB: string;
+  startLineA: number;
+  startLineB: number;
+  preview: string;
+}
+
+export interface DuplicateReport {
+  duplicationPercent: number;
+  duplicateBlockCount: number;
+  samplePairs: DuplicateSample[];
+}
+
+export interface HygieneFlags {
+  hasReadme: boolean;
+  readmeWordCount: number;
+  hasLeakedSecrets: boolean;
+  leakedSecretPaths: string[];
+  hasTests: boolean;
+  testFileCount: number;
+  totalCommits: number;
+  isSingleCommitDump: boolean;
+}
+
+export type AuditTier =
+  | 'Market-Ready'
+  | 'Resume-Ready'
+  | 'Lacking'
+  | 'Total Trash';
+
+export interface AIFixItem {
+  file: string;
+  issue: string;
+  action: string;
+}
+
+export interface AIVerdict {
+  verdict: string;
+  recruiterTake: string;
+  fixes: AIFixItem[];
+  modelUsed: string;
+}
+
+export interface AuditReport {
+  repo: string; // "owner/name"
+  commitSha: string;
+  analyzedFilesCount: number;
+  totalSourceFiles: number;
+  cacheStatus: 'HIT' | 'MISS';
+  score: number;
+  tier: AuditTier;
+  graph: DependencyGraphResult;
+  complexities: FileComplexity[];
+  worstFiles: FileComplexity[];
+  duplicates: DuplicateReport;
+  hygiene: HygieneFlags;
+  aiVerdict: AIVerdict | null;
+  durationMs: number;
+}
+
+export interface WorstFileSnippet {
+  path: string;
+  cyclomaticComplexity: number;
+  maxNestingDepth: number;
+  lineCount: number;
+  offenderScore: number;
+  codeSnippet: string; // trimmed (e.g. first 120 lines) to stay inside 4096 num_ctx
+}
+
+export interface AIVerdictInput {
+  repo: string;
+  score: number;
+  tier: AuditTier;
+  cycles: string[][];
+  orphanCount: number;
+  duplicationPercent: number;
+  hygiene: HygieneFlags;
+  worstFiles: WorstFileSnippet[];
+}
+
+export interface AuditRequestBody {
+  repoUrl: string;
+  includeAI?: boolean;
+}

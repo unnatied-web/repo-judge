@@ -1,0 +1,176 @@
+import { NextResponse } from 'next/server';
+import type {
+  AuditReport,
+  AuditRequestBody,
+  WorstFileSnippet,
+} from '@/lib/types';
+import {
+  GitHubError,
+  fetchRepoContents,
+  fetchRepoHead,
+  parseGitHubUrl,
+} from '@/lib/github';
+import { getSharedAuditCache } from '@/lib/dsa/lruCache';
+import { analyzeDependencyGraph } from '@/lib/dsa/directedGraph';
+import { analyzeFilesComplexity } from '@/lib/dsa/astComplexity';
+import { getTopWorstFiles } from '@/lib/dsa/maxHeap';
+import { detectDuplicateCode } from '@/lib/dsa/duplicateHasher';
+import { analyzeRepoHygiene } from '@/lib/hygiene';
+import { calculateAuditScore } from '@/lib/scorer';
+import { generateAIVerdict } from '@/lib/ollama';
+
+const MAX_ANALYZED_FILES = 35;
+const WORST_FILES_LIMIT = 3;
+const MAX_SNIPPET_LINES = 120;
+
+export async function POST(request: Request) {
+  const startedAt = Date.now();
+
+  let body: AuditRequestBody;
+  try {
+    const raw = (await request.json()) as unknown;
+    if (!raw || typeof raw !== 'object') {
+      return NextResponse.json(
+        { error: 'Request body must be a JSON object.' },
+        { status: 400 }
+      );
+    }
+    body = raw as AuditRequestBody;
+  } catch {
+    return NextResponse.json(
+      { error: 'Invalid JSON request body.' },
+      { status: 400 }
+    );
+  }
+
+  if (typeof body.repoUrl !== 'string' || !body.repoUrl.trim()) {
+    return NextResponse.json(
+      { error: 'Please provide a public GitHub repository URL.' },
+      { status: 400 }
+    );
+  }
+
+  const includeAI = body.includeAI !== false;
+
+  try {
+    // 1) Parse URL & fetch latest commit SHA (2 lightweight GitHub API calls)
+    const { owner, repo } = parseGitHubUrl(body.repoUrl);
+    const head = await fetchRepoHead(owner, repo);
+    const repoLabel = `${head.owner}/${head.repo}`;
+
+    // 2) Cache-Aside check: versioned key auto-invalidates on new commits
+    const cache = getSharedAuditCache<AuditReport>(50);
+    const cacheKey = `${repoLabel.toLowerCase()}@${head.latestCommitSha}:${includeAI ? 'ai' : 'static'}`;
+    const cachedReport = cache.get(cacheKey);
+
+    if (cachedReport) {
+      return NextResponse.json({
+        ...cachedReport,
+        cacheStatus: 'HIT',
+        durationMs: Date.now() - startedAt,
+      } satisfies AuditReport);
+    }
+
+    // 3) Download repo file tree + up to 35 prioritized source files
+    const contents = await fetchRepoContents(head, MAX_ANALYZED_FILES);
+    if (contents.files.length === 0) {
+      return NextResponse.json(
+        {
+          error:
+            'No supported source files (.ts, .tsx, .js, .jsx, .py, .java) were found in this repository.',
+        },
+        { status: 422 }
+      );
+    }
+
+    // 4) Run all static DSA engines
+    const graph = analyzeDependencyGraph(contents.files);
+    const complexities = analyzeFilesComplexity(contents.files, graph);
+    const worstFiles = getTopWorstFiles(complexities, WORST_FILES_LIMIT);
+    const duplicates = detectDuplicateCode(contents.files, 5);
+    const hygiene = analyzeRepoHygiene({
+      allRepoPaths: contents.allRepoPaths,
+      files: contents.files,
+      readmeContent: contents.readmeContent,
+      totalCommits: head.totalCommits,
+    });
+
+    // 5) Compute deterministic 0-100 score & tier
+    const { score, tier } = calculateAuditScore({
+      graph,
+      complexities,
+      duplicates,
+      hygiene,
+    });
+
+    // 6) Optional local Ollama verdict using O(1) Hash Map lookup for worst-file snippets
+    let aiVerdict = null;
+    if (includeAI) {
+      const fileContentMap = new Map<string, string>();
+      for (const file of contents.files) {
+        fileContentMap.set(file.path, file.content);
+      }
+
+      const worstFileSnippets: WorstFileSnippet[] = worstFiles.map((wf) => {
+        const rawContent = fileContentMap.get(wf.path) ?? '';
+        const codeSnippet = rawContent
+          .split(/\r?\n/)
+          .slice(0, MAX_SNIPPET_LINES)
+          .join('\n');
+
+        return {
+          path: wf.path,
+          cyclomaticComplexity: wf.cyclomaticComplexity,
+          maxNestingDepth: wf.maxNestingDepth,
+          lineCount: wf.lineCount,
+          offenderScore: wf.offenderScore,
+          codeSnippet,
+        };
+      });
+
+      aiVerdict = await generateAIVerdict({
+        repo: repoLabel,
+        score,
+        tier,
+        cycles: graph.cycles,
+        orphanCount: graph.orphans.length,
+        duplicationPercent: duplicates.duplicationPercent,
+        hygiene,
+        worstFiles: worstFileSnippets,
+      });
+    }
+
+    const report: AuditReport = {
+      repo: repoLabel,
+      commitSha: head.latestCommitSha,
+      analyzedFilesCount: contents.files.length,
+      totalSourceFiles: contents.totalSourceFiles,
+      cacheStatus: 'MISS',
+      score,
+      tier,
+      graph,
+      complexities,
+      worstFiles,
+      duplicates,
+      hygiene,
+      aiVerdict,
+      durationMs: Date.now() - startedAt,
+    };
+
+    // 7) Always cache static runs; only cache AI runs if Ollama actually replied
+    if (!includeAI || aiVerdict !== null) {
+      cache.set(cacheKey, report);
+    }
+
+    return NextResponse.json(report);
+  } catch (err: unknown) {
+    if (err instanceof GitHubError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    console.error('[api/audit] Unexpected error:', err);
+    return NextResponse.json(
+      { error: 'Audit failed unexpectedly. Check the server terminal.' },
+      { status: 500 }
+    );
+  }
+}

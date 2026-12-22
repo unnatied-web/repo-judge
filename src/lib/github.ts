@@ -1,0 +1,333 @@
+import type { SourceFile, SupportedLanguage } from './types';
+
+export class GitHubError extends Error {
+  status: number;
+
+  constructor(message: string, status = 500) {
+    super(message);
+    this.name = 'GitHubError';
+    this.status = status;
+  }
+}
+
+export interface RepoHeadInfo {
+  owner: string;
+  repo: string;
+  defaultBranch: string;
+  latestCommitSha: string;
+  totalCommits: number;
+}
+
+export interface RepoContentsResult {
+  allRepoPaths: string[];
+  files: SourceFile[];
+  totalSourceFiles: number;
+  readmeContent: string | null;
+}
+
+interface GitHubTreeItem {
+  path: string;
+  type: 'blob' | 'tree' | 'commit';
+  size?: number;
+}
+
+const IGNORED_PATH_SEGMENTS = new Set([
+  'node_modules',
+  '.next',
+  'dist',
+  'build',
+  'out',
+  '.git',
+  'coverage',
+  'vendor',
+  '__pycache__',
+  '.venv',
+  'venv',
+  'target',
+  '.idea',
+  '.vscode',
+  '.turbo',
+]);
+
+const IGNORED_FILE_PATTERNS: RegExp[] = [
+  /\.min\.(js|css)$/i,
+  /\.d\.ts$/i,
+  /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb)$/i,
+];
+
+const MAX_SINGLE_FILE_BYTES = 200_000; // Skip huge generated bundles (>200 KB)
+
+function getGitHubHeaders(): HeadersInit {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'RepoJudge-Static-Auditor',
+  };
+
+  const token = process.env.GITHUB_TOKEN?.trim();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  return headers;
+}
+
+/**
+ * Parses URLs like:
+ * - https://github.com/owner/repo
+ * - https://github.com/owner/repo.git
+ * - https://github.com/owner/repo/tree/main
+ * - owner/repo
+ */
+export function parseGitHubUrl(rawInput: string): {
+  owner: string;
+  repo: string;
+} {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new GitHubError('Please paste a public GitHub repository URL.', 400);
+  }
+
+  const shorthandMatch = trimmed.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+  if (shorthandMatch) {
+    return {
+      owner: shorthandMatch[1],
+      repo: shorthandMatch[2].replace(/\.git$/i, ''),
+    };
+  }
+
+  let parsed: URL;
+  try {
+    const withProtocol = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    parsed = new URL(withProtocol);
+  } catch {
+    throw new GitHubError('Invalid GitHub URL format.', 400);
+  }
+
+  const hostname = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+  if (hostname !== 'github.com') {
+    throw new GitHubError('Only public github.com repositories are supported.', 400);
+  }
+
+  const segments = parsed.pathname.split('/').filter(Boolean);
+  if (segments.length < 2) {
+    throw new GitHubError(
+      'URL must include both owner and repository name (e.g. github.com/owner/repo).',
+      400
+    );
+  }
+
+  return {
+    owner: segments[0],
+    repo: segments[1].replace(/\.git$/i, ''),
+  };
+}
+
+function detectLanguage(filePath: string): SupportedLanguage | null {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith('.tsx')) return 'tsx';
+  if (lower.endsWith('.ts')) return 'ts';
+  if (lower.endsWith('.jsx')) return 'jsx';
+  if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+    return 'js';
+  }
+  if (lower.endsWith('.py')) return 'py';
+  if (lower.endsWith('.java')) return 'java';
+  return null;
+}
+
+function isIgnoredPath(filePath: string): boolean {
+  const parts = filePath.split('/');
+  if (parts.some((part) => IGNORED_PATH_SEGMENTS.has(part))) {
+    return true;
+  }
+  return IGNORED_FILE_PATTERNS.some((pattern) => pattern.test(filePath));
+}
+
+function scoreFilePriority(filePath: string): number {
+  let priority = 0;
+  if (/^(src|app|lib|server|api|backend|core)\//i.test(filePath)) priority += 30;
+  if (/(^|\/)(page|layout|route|index|main|app)\.(ts|tsx|js|jsx|py)$/i.test(filePath)) {
+    priority += 20;
+  }
+  if (/\.(test|spec)\./i.test(filePath)) priority -= 15;
+  // Slightly prefer shallower, core files over deeply nested ones
+  const depth = filePath.split('/').length;
+  priority -= depth;
+  return priority;
+}
+
+async function fetchGitHubJson<T>(url: string): Promise<T> {
+  const res = await fetch(url, {
+    headers: getGitHubHeaders(),
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15_000),
+  });
+
+  if (res.status === 404) {
+    throw new GitHubError(
+      'Repository not found (make sure it exists and is Public).',
+      404
+    );
+  }
+
+  if (res.status === 403 || res.status === 429) {
+    const remaining = res.headers.get('x-ratelimit-remaining');
+    if (remaining === '0') {
+      throw new GitHubError(
+        'GitHub API rate limit reached (60/hr without a token). Add a free GITHUB_TOKEN in .env.local for 5,000/hr.',
+        429
+      );
+    }
+    throw new GitHubError('GitHub temporarily blocked the request. Try again shortly.', res.status);
+  }
+
+  if (!res.ok) {
+    throw new GitHubError(`GitHub API error (${res.status}).`, res.status);
+  }
+
+  return (await res.json()) as T;
+}
+
+/**
+ * Fetches default branch, latest commit SHA, and recent commit count (2 API calls).
+ */
+export async function fetchRepoHead(
+  owner: string,
+  repo: string
+): Promise<RepoHeadInfo> {
+  const repoMeta = await fetchGitHubJson<{
+    default_branch: string;
+    private: boolean;
+  }>(`https://api.github.com/repos/${owner}/${repo}`);
+
+  const defaultBranch = repoMeta.default_branch || 'main';
+
+  const commits = await fetchGitHubJson<Array<{ sha: string }>>(
+    `https://api.github.com/repos/${owner}/${repo}/commits?sha=${encodeURIComponent(
+      defaultBranch
+    )}&per_page=30`
+  );
+
+  if (!Array.isArray(commits) || commits.length === 0) {
+    throw new GitHubError('This repository has no commits to analyze.', 400);
+  }
+
+  return {
+    owner,
+    repo,
+    defaultBranch,
+    latestCommitSha: commits[0].sha,
+    totalCommits: commits.length,
+  };
+}
+
+async function fetchRawText(
+  owner: string,
+  repo: string,
+  commitSha: string,
+  filePath: string
+): Promise<string | null> {
+  const encodedPath = filePath
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+
+  const url = `https://raw.githubusercontent.com/${owner}/${repo}/${commitSha}/${encodedPath}`;
+
+  try {
+    const res = await fetch(url, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches the recursive file tree (1 API call) + batched raw text for up to `maxFiles`
+ * core source files and the root README.
+ */
+export async function fetchRepoContents(
+  head: RepoHeadInfo,
+  maxFiles = 35
+): Promise<RepoContentsResult> {
+  const treeData = await fetchGitHubJson<{
+    tree: GitHubTreeItem[];
+    truncated: boolean;
+  }>(
+    `https://api.github.com/repos/${head.owner}/${head.repo}/git/trees/${head.latestCommitSha}?recursive=1`
+  );
+
+  const blobs = (treeData.tree ?? []).filter((item) => item.type === 'blob');
+  const allRepoPaths = blobs.map((item) => item.path);
+
+  // Locate root README if present
+  const readmeItem = blobs.find((item) =>
+    /^readme(\.md|\.txt)?$/i.test(item.path)
+  );
+
+  // Filter eligible source files
+  const eligibleSources = blobs.filter((item) => {
+    if (isIgnoredPath(item.path)) return false;
+    if ((item.size ?? 0) > MAX_SINGLE_FILE_BYTES) return false;
+    return detectLanguage(item.path) !== null;
+  });
+
+  const totalSourceFiles = eligibleSources.length;
+
+  // Prioritize core source files and cap at maxFiles
+  const selectedItems = [...eligibleSources]
+    .sort((a, b) => scoreFilePriority(b.path) - scoreFilePriority(a.path))
+    .slice(0, maxFiles);
+
+  // Fetch README + selected source files in controlled batches of 8
+  const readmePromise = readmeItem
+    ? fetchRawText(head.owner, head.repo, head.latestCommitSha, readmeItem.path)
+    : Promise.resolve(null);
+
+  const files: SourceFile[] = [];
+  const BATCH_SIZE = 8;
+
+  for (let i = 0; i < selectedItems.length; i += BATCH_SIZE) {
+    const batch = selectedItems.slice(i, i + BATCH_SIZE);
+    const results = await Promise.all(
+      batch.map(async (item): Promise<SourceFile | null> => {
+        const language = detectLanguage(item.path);
+        if (!language) return null;
+
+        const content = await fetchRawText(
+          head.owner,
+          head.repo,
+          head.latestCommitSha,
+          item.path
+        );
+        if (content === null) return null;
+
+        return {
+          path: item.path,
+          content,
+          language,
+          lineCount: content.split(/\r?\n/).length,
+        };
+      })
+    );
+
+    for (const file of results) {
+      if (file) files.push(file);
+    }
+  }
+
+  const readmeContent = await readmePromise;
+
+  return {
+    allRepoPaths,
+    files,
+    totalSourceFiles,
+    readmeContent,
+  };
+}
