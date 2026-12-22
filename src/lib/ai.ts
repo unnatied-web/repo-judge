@@ -82,6 +82,7 @@ function buildUserPrompt(input: AIVerdictInput): string {
     orphanCount: input.orphanCount,
     duplicationPercent: input.duplicationPercent,
     hygiene: input.hygiene,
+    security: input.security,
     worstFiles: trimmedWorstFiles,
   };
 
@@ -94,7 +95,7 @@ function buildUserPrompt(input: AIVerdictInput): string {
     '    { "file": "exact file path", "issue": "specific problem", "action": "concrete fix" }',
     '  ]',
     '}',
-    'Provide 3 to 5 fixes targeting the real worst files or hygiene failures. Do not invent file paths.',
+    'Provide 3 to 5 fixes targeting the real worst files, security issues, or hygiene failures. Do not invent file paths.',
     '',
     'EVIDENCE:',
     JSON.stringify(payload, null, 2),
