@@ -15,6 +15,7 @@ import { analyzeDependencyGraph } from '@/lib/dsa/directedGraph';
 import { analyzeFilesComplexity } from '@/lib/dsa/astComplexity';
 import { getTopWorstFiles } from '@/lib/dsa/maxHeap';
 import { detectDuplicateCode } from '@/lib/dsa/duplicateHasher';
+import { analyzeRepoSecurity } from '@/lib/dsa/securityScanner';
 import { analyzeRepoHygiene } from '@/lib/hygiene';
 import { calculateAuditScore } from '@/lib/scorer';
 import { generateAIVerdict } from '@/lib/ai';
@@ -40,7 +41,6 @@ function checkRateLimit(ip: string): { allowed: boolean; retryAfterSec: number }
   const now = Date.now();
   const windowStart = now - RATE_LIMIT_WINDOW_MS;
 
-  // Periodic cleanup so the map stays bounded in long-lived instances
   if (ipRequestLog.size > 500) {
     for (const [key, timestamps] of ipRequestLog.entries()) {
       if (timestamps.every((t) => t <= windowStart)) {
@@ -139,7 +139,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // 4) Run all static DSA engines
+    // 4) Run all 6 static DSA + Security engines
     const graph = analyzeDependencyGraph(contents.files);
     const complexities = analyzeFilesComplexity(contents.files, graph);
     const worstFiles = getTopWorstFiles(complexities, WORST_FILES_LIMIT);
@@ -150,16 +150,36 @@ export async function POST(request: Request) {
       readmeContent: contents.readmeContent,
       totalCommits: head.totalCommits,
     });
+    const security = analyzeRepoSecurity({
+      allRepoPaths: contents.allRepoPaths,
+      files: contents.files,
+    });
 
-    // 5) Compute deterministic 0-100 score & tier
+    // Keep hygiene secret badge in sync with deep security scanner
+    const exposedPaths = new Set(hygiene.leakedSecretPaths);
+    for (const f of security.findings) {
+      if (
+        f.severity === 'critical' &&
+        (f.category === 'sensitive_files' ||
+          f.category === 'leaked_secrets' ||
+          f.category === 'client_exposure')
+      ) {
+        exposedPaths.add(f.file);
+      }
+    }
+    hygiene.leakedSecretPaths = Array.from(exposedPaths);
+    hygiene.hasLeakedSecrets = hygiene.leakedSecretPaths.length > 0;
+
+    // 5) Compute deterministic 0-100 score & tier (with security hard cap)
     const { score, tier } = calculateAuditScore({
       graph,
       complexities,
       duplicates,
       hygiene,
+      security,
     });
 
-    // 6) Optional cloud AI verdict (Gemini primary -> Groq fallback)
+    // 6) Optional cloud AI verdict (Groq primary -> Gemini fallback)
     let aiVerdict = null;
     if (includeAI) {
       const fileContentMap = new Map<string, string>();
@@ -192,6 +212,18 @@ export async function POST(request: Request) {
         orphanCount: graph.orphans.length,
         duplicationPercent: duplicates.duplicationPercent,
         hygiene,
+        security: {
+          status: security.status,
+          criticalCount: security.criticalCount,
+          highCount: security.highCount,
+          mediumCount: security.mediumCount,
+          topFindings: security.findings.slice(0, 6).map((f) => ({
+            severity: f.severity,
+            title: f.title,
+            file: f.file,
+            line: f.line,
+          })),
+        },
         worstFiles: worstFileSnippets,
       });
     }
@@ -209,6 +241,7 @@ export async function POST(request: Request) {
       worstFiles,
       duplicates,
       hygiene,
+      security,
       aiVerdict,
       durationMs: Date.now() - startedAt,
     };

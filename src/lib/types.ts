@@ -73,6 +73,45 @@ export interface HygieneFlags {
   isSingleCommitDump: boolean;
 }
 
+export type SecuritySeverity = 'critical' | 'high' | 'medium';
+
+export type SecurityCategory =
+  | 'sensitive_files'
+  | 'leaked_secrets'
+  | 'client_exposure'
+  | 'injection_xss'
+  | 'open_zones';
+
+export type SecurityCheckStatus = 'pass' | 'warn' | 'fail';
+
+export interface SecurityFinding {
+  id: string;
+  category: SecurityCategory;
+  severity: SecuritySeverity;
+  title: string;
+  file: string;
+  line?: number;
+  evidence: string; // Always masked for secrets
+  fix: string;
+}
+
+export interface SecurityChecklistItem {
+  id: SecurityCategory;
+  label: string;
+  description: string;
+  status: SecurityCheckStatus;
+  count: number;
+}
+
+export interface SecurityReport {
+  status: 'safe' | 'warning' | 'critical';
+  criticalCount: number;
+  highCount: number;
+  mediumCount: number;
+  checklist: SecurityChecklistItem[];
+  findings: SecurityFinding[];
+}
+
 export type AuditTier =
   | 'Market-Ready'
   | 'Resume-Ready'
@@ -105,6 +144,7 @@ export interface AuditReport {
   worstFiles: FileComplexity[];
   duplicates: DuplicateReport;
   hygiene: HygieneFlags;
+  security: SecurityReport;
   aiVerdict: AIVerdict | null;
   durationMs: number;
 }
@@ -115,7 +155,20 @@ export interface WorstFileSnippet {
   maxNestingDepth: number;
   lineCount: number;
   offenderScore: number;
-  codeSnippet: string; // trimmed (e.g. first 120 lines) to stay inside 4096 num_ctx
+  codeSnippet: string;
+}
+
+export interface AIVerdictSecuritySummary {
+  status: SecurityReport['status'];
+  criticalCount: number;
+  highCount: number;
+  mediumCount: number;
+  topFindings: Array<{
+    severity: SecuritySeverity;
+    title: string;
+    file: string;
+    line?: number;
+  }>;
 }
 
 export interface AIVerdictInput {
@@ -126,6 +179,7 @@ export interface AIVerdictInput {
   orphanCount: number;
   duplicationPercent: number;
   hygiene: HygieneFlags;
+  security?: AIVerdictSecuritySummary;
   worstFiles: WorstFileSnippet[];
 }
 

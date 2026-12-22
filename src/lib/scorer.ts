@@ -4,6 +4,7 @@ import type {
   DuplicateReport,
   FileComplexity,
   HygieneFlags,
+  SecurityReport,
 } from './types';
 
 export interface ScoreInput {
@@ -11,6 +12,7 @@ export interface ScoreInput {
   complexities: FileComplexity[];
   duplicates: DuplicateReport;
   hygiene: HygieneFlags;
+  security?: SecurityReport;
 }
 
 export interface ScoreResult {
@@ -26,11 +28,12 @@ export function getTierForScore(score: number): AuditTier {
 }
 
 /**
- * Deterministic 0-100 engineering rubric.
- * Starts at 100 and applies capped penalties for DSA + hygiene red flags.
+ * Deterministic 0-100 engineering & security rubric.
+ * Starts at 100, applies capped penalties, and enforces hard score caps
+ * when critical secrets or exploitable vulnerabilities are exposed.
  */
 export function calculateAuditScore(input: ScoreInput): ScoreResult {
-  const { graph, complexities, duplicates, hygiene } = input;
+  const { graph, complexities, duplicates, hygiene, security } = input;
   let score = 100;
 
   // 1) Circular dependencies (-8 each, capped at -24)
@@ -65,11 +68,16 @@ export function calculateAuditScore(input: ScoreInput): ScoreResult {
   // 4) Duplicate copy-pasted code (capped at -15)
   score -= Math.min(15, Math.round(duplicates.duplicationPercent * 0.5));
 
-  // 5) Repo hygiene red flags
-  if (hygiene.hasLeakedSecrets) {
+  // 5) Security & Exposure Gate (replaces duplicate secret penalty when present)
+  if (security) {
+    score -= Math.min(35, security.criticalCount * 20);
+    score -= Math.min(18, security.highCount * 8);
+    score -= Math.min(8, security.mediumCount * 3);
+  } else if (hygiene.hasLeakedSecrets) {
     score -= 25;
   }
 
+  // 6) Repo hygiene red flags
   if (!hygiene.hasReadme) {
     score -= 10;
   } else if (hygiene.readmeWordCount < 200) {
@@ -82,6 +90,23 @@ export function calculateAuditScore(input: ScoreInput): ScoreResult {
 
   if (hygiene.isSingleCommitDump) {
     score -= 8;
+  }
+
+  // 7) Hard security gate: critical secret/file leaks can never pass as Resume-Ready
+  const hasSecretOrFileExposure = security
+    ? security.findings.some(
+        (f) =>
+          f.severity === 'critical' &&
+          (f.category === 'sensitive_files' ||
+            f.category === 'leaked_secrets' ||
+            f.category === 'client_exposure')
+      )
+    : hygiene.hasLeakedSecrets;
+
+  if (hasSecretOrFileExposure) {
+    score = Math.min(score, 39);
+  } else if (security && security.criticalCount > 0) {
+    score = Math.min(score, 59);
   }
 
   const finalScore = Math.max(0, Math.min(100, Math.round(score)));
