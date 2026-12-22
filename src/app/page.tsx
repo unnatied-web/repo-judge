@@ -38,8 +38,8 @@ const PIPELINE_ITEMS = [
     tag: 'O(N)',
   },
   {
-    name: 'Commit-Versioned LRU Cache + Local AI',
-    detail: 'Caches results by owner/repo@sha and generates private recruiter reviews via Ollama.',
+    name: 'Commit-Versioned LRU Cache + Cloud AI',
+    detail: 'Caches results by owner/repo@sha and generates recruiter reviews via Groq with Gemini fallback.',
     tag: 'O(1) hit',
   },
 ];
@@ -116,7 +116,7 @@ export default function HomePage() {
       setReport(data);
     } catch {
       setError(
-        'Could not reach /api/audit. Check that npm run dev is still running.'
+        'Could not reach /api/audit. Please check your connection and try again.'
       );
     } finally {
       setLoading(false);
@@ -153,13 +153,13 @@ export default function HomePage() {
                 color: 'var(--success-fg)',
               }}
             >
-              Static DSA + Local AI
+              Static DSA + Cloud AI
             </span>
           </div>
 
           <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 py-1 font-mono text-[11px] text-[var(--fg-muted)]">
             <Terminal className="h-3.5 w-3.5" />
-            FOSS · Local-first
+            100% FOSS
           </span>
         </div>
       </header>
@@ -234,7 +234,7 @@ export default function HomePage() {
                   style={{ accentColor: 'var(--btn-primary-bg)' }}
                 />
                 <span className="text-[var(--fg-default)]">
-                  Include local AI verdict (Ollama)
+                  Include AI recruiter verdict
                 </span>
               </label>
 

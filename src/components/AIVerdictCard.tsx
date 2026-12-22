@@ -20,7 +20,7 @@ export default function AIVerdictCard({
               repojudge-ai
             </span>
             <span className="rounded-full border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[10px] text-[var(--fg-muted)]">
-              {includeAI ? 'Offline' : 'Skipped'}
+              {includeAI ? 'Unavailable' : 'Skipped'}
             </span>
           </div>
           <span className="font-mono text-[11px] text-[var(--fg-subtle)]">
@@ -31,24 +31,17 @@ export default function AIVerdictCard({
         <div className="px-4 py-3 text-xs leading-relaxed text-[var(--fg-muted)]">
           {includeAI ? (
             <p>
-              Local Ollama wasn&apos;t reachable at{' '}
-              <code className="rounded border border-[var(--border-muted)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[var(--fg-default)]">
-                http://localhost:11434
-              </code>
-              , so only the deterministic DSA &amp; hygiene report was returned.
-              Start Ollama with{' '}
-              <code className="rounded border border-[var(--border-muted)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[var(--fg-default)]">
-                ollama serve
-              </code>{' '}
-              and re-run to include the AI review.
+              The AI reviewer is temporarily busy or unavailable, so only the
+              deterministic DSA &amp; hygiene report was returned. Try
+              re-running in a moment to include the AI recruiter review.
             </p>
           ) : (
             <p>
               AI review was toggled off for this run. Check{' '}
               <span className="font-semibold text-[var(--fg-default)]">
-                Include local AI verdict (Ollama)
+                Include AI recruiter verdict
               </span>{' '}
-              and re-run to generate recruiter feedback locally.
+              and re-run to generate a code review.
             </p>
           )}
         </div>
