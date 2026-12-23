@@ -13,6 +13,8 @@ export interface SecurityScanInput {
   files: SourceFile[];
 }
 
+type AddFindingFn = (finding: SecurityFinding) => void;
+
 const MAX_FINDINGS = 30;
 
 const SAFE_ENV_TEMPLATE_REGEX = /\.(example|sample|template|dist)$/i;
@@ -63,7 +65,11 @@ const SECRET_RULES: SecretPatternRule[] = [
     title: 'Hardcoded Google / Gemini API Key',
     severity: 'critical',
     pattern: new RegExp(
-      '(?:\\b' + 'AIza' + '[0-9A-Za-z\\-_]{35}\\b|\\b' + 'AQ\\.' + '[0-9A-Za-z\\-_]{30,}\\b)'
+      '(?:\\b' +
+        'AIza' +
+        '[0-9A-Za-z\\-_]{35}\\b|\\b' +
+        'AQ\\.' +
+        '[0-9A-Za-z\\-_]{30,}\\b)'
     ),
     fix: 'Revoke this key in Google AI Studio / Cloud Console and move it to a gitignored .env.local file.',
   },
@@ -71,7 +77,9 @@ const SECRET_RULES: SecretPatternRule[] = [
     id: 'secret-openai',
     title: 'Hardcoded OpenAI / Anthropic API Key',
     severity: 'critical',
-    pattern: new RegExp('\\b' + 'sk-(?:proj-|ant-)?' + '[A-Za-z0-9\\-_]{24,}\\b'),
+    pattern: new RegExp(
+      '\\b' + 'sk-(?:proj-|ant-)?' + '[A-Za-z0-9\\-_]{24,}\\b'
+    ),
     fix: 'Rotate the leaked API key immediately and never commit provider tokens in source code.',
   },
   {
@@ -79,7 +87,11 @@ const SECRET_RULES: SecretPatternRule[] = [
     title: 'Hardcoded GitHub Personal Access Token',
     severity: 'critical',
     pattern: new RegExp(
-      '(?:\\b' + 'ghp_' + '[A-Za-z0-9]{36}\\b|\\b' + 'github_pat_' + '[A-Za-z0-9_]{22,}\\b)'
+      '(?:\\b' +
+        'ghp_' +
+        '[A-Za-z0-9]{36}\\b|\\b' +
+        'github_pat_' +
+        '[A-Za-z0-9_]{22,}\\b)'
     ),
     fix: 'Revoke this token in GitHub Developer Settings and use a fine-grained read-only token via env vars.',
   },
@@ -125,7 +137,9 @@ const CODE_RULES: CodePatternRule[] = [
     category: 'injection_xss',
     severity: 'critical',
     title: 'Dynamic Code Execution Sink (Code Injection Risk)',
-    pattern: new RegExp('(?:\\b' + 'eval' + '\\s*\\(|\\bnew\\s+' + 'Function' + '\\s*\\()'),
+    pattern: new RegExp(
+      '(?:\\b' + 'eval' + '\\s*\\(|\\bnew\\s+' + 'Function' + '\\s*\\()'
+    ),
     fix: 'Eliminate dynamic code execution; parse structured data with JSON.parse() or explicit lookup maps.',
   },
   {
@@ -215,6 +229,51 @@ const CODE_RULES: CodePatternRule[] = [
 const SECRET_ASSIGNMENT_REGEX =
   /\b(?:api[_-]?key|secret(?:[_-]?key)?|access[_-]?token|auth[_-]?token|private[_-]?key|jwt[_-]?secret|signing[_-]?key|password|passwd)\b\s*[:=]\s*['"]([A-Za-z0-9+/=_\-.]{20,120})['"]/i;
 
+const SEVERITY_RANK: Record<SecuritySeverity, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+};
+
+const CHECKLIST_META: Array<{
+  id: SecurityCategory;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'sensitive_files',
+    label: 'Sensitive Docs & Open Files',
+    description:
+      'Checks for committed .env files, private keys, cloud credential JSONs, and raw DB dumps.',
+  },
+  {
+    id: 'leaked_secrets',
+    label: 'API Keys & High-Entropy Secrets',
+    description:
+      'Scans source files with provider signatures + Shannon entropy to catch leaked tokens.',
+  },
+  {
+    id: 'client_exposure',
+    label: 'Client Bundle Secret Isolation',
+    description:
+      'Flags server secrets accidentally prefixed with NEXT_PUBLIC_ / VITE_ / REACT_APP_.',
+  },
+  {
+    id: 'injection_xss',
+    label: 'Injection, XSS & RCE Protection',
+    description:
+      'Detects unsafe eval/shell sinks, SQL string interpolation, and unsanitized HTML injection.',
+  },
+  {
+    id: 'open_zones',
+    label: 'Transport, Auth & Open CORS Zones',
+    description:
+      'Catches disabled TLS checks, wildcard CORS, hardcoded JWT fallbacks, and plain HTTP APIs.',
+  },
+];
+
+const COMMENT_PREFIXES = ['//', '#', '*', '/*', '<!--'];
+
 function computeShannonEntropy(str: string): number {
   if (!str.length) return 0;
   const freq = new Map<string, number>();
@@ -237,234 +296,171 @@ function maskSecret(raw: string): string {
 }
 
 function isCommentOnlyLine(line: string): boolean {
-  const t = line.trim();
-  return (
-    t.startsWith('//') ||
-    t.startsWith('#') ||
-    t.startsWith('*') ||
-    t.startsWith('/*') ||
-    t.startsWith('<!--')
-  );
+  const trimmed = line.trim();
+  return COMMENT_PREFIXES.some((prefix) => trimmed.startsWith(prefix));
 }
 
-const SEVERITY_RANK: Record<SecuritySeverity, number> = {
-  critical: 0,
-  high: 1,
-  medium: 2,
-};
-
-const CHECKLIST_META: Array<{
-  id: SecurityCategory;
-  label: string;
-  description: string;
-}> = [
-  {
-    id: 'sensitive_files',
-    label: 'Sensitive Docs & Open Files',
-    description: 'Checks for committed .env files, private keys, cloud credential JSONs, and raw DB dumps.',
-  },
-  {
-    id: 'leaked_secrets',
-    label: 'API Keys & High-Entropy Secrets',
-    description: 'Scans source files with provider signatures + Shannon entropy to catch leaked tokens.',
-  },
-  {
-    id: 'client_exposure',
-    label: 'Client Bundle Secret Isolation',
-    description: 'Flags server secrets accidentally prefixed with NEXT_PUBLIC_ / VITE_ / REACT_APP_.',
-  },
-  {
-    id: 'injection_xss',
-    label: 'Injection, XSS & RCE Protection',
-    description: 'Detects unsafe eval/shell sinks, SQL string interpolation, and unsanitized HTML injection.',
-  },
-  {
-    id: 'open_zones',
-    label: 'Transport, Auth & Open CORS Zones',
-    description: 'Catches disabled TLS checks, wildcard CORS, hardcoded JWT fallbacks, and plain HTTP APIs.',
-  },
-];
-
-/**
- * Deterministic Stage 4 DevSecOps scanner:
- * traces sensitive documents, hardcoded/high-entropy secrets, client bundle leaks,
- * injection/XSS sinks, and misconfigured open zones before deployment.
- */
-export function analyzeRepoSecurity(input: SecurityScanInput): SecurityReport {
-  const { allRepoPaths, files } = input;
-  const findings: SecurityFinding[] = [];
-  const seenKeys = new Set<string>();
-
-  function addFinding(finding: SecurityFinding) {
-    const dedupeKey = `${finding.id}::${finding.file}`;
-    if (seenKeys.has(dedupeKey)) return;
-    seenKeys.add(dedupeKey);
-    findings.push(finding);
-  }
-
-  // 1) Full repo tree scan for committed sensitive documents & open files
-  const hasGitignore = allRepoPaths.some((p) => /(^|\/)\.gitignore$/i.test(p));
-
-  for (const path of allRepoPaths) {
-    if (COMMITTED_ENV_REGEX.test(path) && !SAFE_ENV_TEMPLATE_REGEX.test(path)) {
-      addFinding({
-        id: 'file-env',
-        category: 'sensitive_files',
-        severity: 'critical',
-        title: 'Committed Environment File (.env)',
-        file: path,
-        evidence: path,
-        fix: 'Remove this file from Git (`git rm --cached`), add `.env*` to `.gitignore`, and rotate all keys inside it.',
-      });
-      continue;
-    }
-
-    if (PRIVATE_KEY_FILE_REGEX.test(path)) {
-      addFinding({
-        id: 'file-private-key',
-        category: 'sensitive_files',
-        severity: 'critical',
-        title: 'Committed Private Key / Certificate File',
-        file: path,
-        evidence: path,
-        fix: 'Delete this key file from version control, revoke the certificate/keypair, and store it in a secret manager.',
-      });
-      continue;
-    }
-
-    if (CREDENTIAL_DOC_REGEX.test(path)) {
-      addFinding({
-        id: 'file-credential-doc',
-        category: 'sensitive_files',
-        severity: 'critical',
-        title: 'Committed Credential / Service Account Document',
-        file: path,
-        evidence: path,
-        fix: 'Revoke the exposed service account or token immediately and load credentials from environment secrets.',
-      });
-      continue;
-    }
-
-    if (RAW_DB_OR_BACKUP_REGEX.test(path)) {
-      addFinding({
-        id: 'file-raw-db',
-        category: 'sensitive_files',
-        severity: 'high',
-        title: 'Committed Local Database or Backup File',
-        file: path,
-        evidence: path,
-        fix: 'Exclude local database files and backups via .gitignore so user records are never exposed publicly.',
-      });
-      continue;
-    }
-
-    if (SQL_DUMP_REGEX.test(path) && !SAFE_SQL_PATH_REGEX.test(path)) {
-      addFinding({
-        id: 'file-sql-dump',
-        category: 'sensitive_files',
-        severity: 'medium',
-        title: 'Potential SQL Dump Committed to Repo',
-        file: path,
-        evidence: path,
-        fix: 'Verify this SQL file contains only schema definitions and no real user data or credentials.',
-      });
-    }
-  }
-
-  if (!hasGitignore && allRepoPaths.length > 0) {
+function inspectRepoPath(path: string, addFinding: AddFindingFn): void {
+  if (COMMITTED_ENV_REGEX.test(path) && !SAFE_ENV_TEMPLATE_REGEX.test(path)) {
     addFinding({
-      id: 'file-missing-gitignore',
+      id: 'file-env',
+      category: 'sensitive_files',
+      severity: 'critical',
+      title: 'Committed Environment File (.env)',
+      file: path,
+      evidence: path,
+      fix: 'Remove this file from Git (`git rm --cached`), add `.env*` to `.gitignore`, and rotate all keys inside it.',
+    });
+    return;
+  }
+
+  if (PRIVATE_KEY_FILE_REGEX.test(path)) {
+    addFinding({
+      id: 'file-private-key',
+      category: 'sensitive_files',
+      severity: 'critical',
+      title: 'Committed Private Key / Certificate File',
+      file: path,
+      evidence: path,
+      fix: 'Delete this key file from version control, revoke the certificate/keypair, and store it in a secret manager.',
+    });
+    return;
+  }
+
+  if (CREDENTIAL_DOC_REGEX.test(path)) {
+    addFinding({
+      id: 'file-credential-doc',
+      category: 'sensitive_files',
+      severity: 'critical',
+      title: 'Committed Credential / Service Account Document',
+      file: path,
+      evidence: path,
+      fix: 'Revoke the exposed service account or token immediately and load credentials from environment secrets.',
+    });
+    return;
+  }
+
+  if (RAW_DB_OR_BACKUP_REGEX.test(path)) {
+    addFinding({
+      id: 'file-raw-db',
+      category: 'sensitive_files',
+      severity: 'high',
+      title: 'Committed Local Database or Backup File',
+      file: path,
+      evidence: path,
+      fix: 'Exclude local database files and backups via .gitignore so user records are never exposed publicly.',
+    });
+    return;
+  }
+
+  if (SQL_DUMP_REGEX.test(path) && !SAFE_SQL_PATH_REGEX.test(path)) {
+    addFinding({
+      id: 'file-sql-dump',
       category: 'sensitive_files',
       severity: 'medium',
-      title: 'Missing .gitignore File',
-      file: '(repo root)',
-      evidence: 'No .gitignore detected in repository root',
-      fix: 'Add a .gitignore blocking .env*, node_modules, build artifacts, and local secret files.',
+      title: 'Potential SQL Dump Committed to Repo',
+      file: path,
+      evidence: path,
+      fix: 'Verify this SQL file contains only schema definitions and no real user data or credentials.',
     });
   }
+}
 
-  // 2) Line-by-line secret, entropy, client exposure, SAST & open-zone scan
-  for (const file of files) {
-    const lines = file.content.split(/\r?\n/);
-
-    for (let idx = 0; idx < lines.length; idx++) {
-      const line = lines[idx];
-      const lineNumber = idx + 1;
-      if (!line.trim()) continue;
-
-      // 2a) Known secret provider patterns (checked even inside comments)
-      for (const rule of SECRET_RULES) {
-        const match = line.match(rule.pattern);
-        if (match) {
-          addFinding({
-            id: rule.id,
-            category: 'leaked_secrets',
-            severity: rule.severity,
-            title: rule.title,
-            file: file.path,
-            line: lineNumber,
-            evidence: maskSecret(match[0]),
-            fix: rule.fix,
-          });
-        }
-      }
-
-      if (isCommentOnlyLine(line)) continue;
-
-      // 2b) Shannon Entropy detector for unknown hardcoded high-randomness tokens
-      const assignMatch = line.match(SECRET_ASSIGNMENT_REGEX);
-      if (assignMatch?.[1]) {
-        const candidate = assignMatch[1];
-        const looksLikePathOrUrl =
-          candidate.includes('/') ||
-          candidate.startsWith('http') ||
-          PLACEHOLDER_REGEX.test(candidate);
-
-        if (!looksLikePathOrUrl) {
-          const entropy = computeShannonEntropy(candidate);
-          if (entropy >= 4.2) {
-            addFinding({
-              id: 'secret-high-entropy',
-              category: 'leaked_secrets',
-              severity: 'high',
-              title: `High-Entropy Secret Literal (H = ${entropy.toFixed(2)} bits)`,
-              file: file.path,
-              line: lineNumber,
-              evidence: maskSecret(candidate),
-              fix: 'Move this secret literal into an environment variable and rotate the credential if already pushed.',
-            });
-          }
-        }
-      }
-
-      // 2c) Client exposure, Injection/XSS, and Open-Zone SAST rules
-      for (const rule of CODE_RULES) {
-        const match = line.match(rule.pattern);
-        if (match) {
-          addFinding({
-            id: rule.id,
-            category: rule.category,
-            severity: rule.severity,
-            title: rule.title,
-            file: file.path,
-            line: lineNumber,
-            evidence: line.trim().slice(0, 110),
-            fix: rule.fix,
-          });
-        }
-      }
-    }
+function scanKnownSecrets(
+  line: string,
+  lineNumber: number,
+  filePath: string,
+  addFinding: AddFindingFn
+): void {
+  for (const rule of SECRET_RULES) {
+    const match = line.match(rule.pattern);
+    if (!match) continue;
+    addFinding({
+      id: rule.id,
+      category: 'leaked_secrets',
+      severity: rule.severity,
+      title: rule.title,
+      file: filePath,
+      line: lineNumber,
+      evidence: maskSecret(match[0]),
+      fix: rule.fix,
+    });
   }
+}
 
-  // Sort Critical -> High -> Medium and cap output
-  findings.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
-  const limitedFindings = findings.slice(0, MAX_FINDINGS);
+function scanHighEntropyLiteral(
+  line: string,
+  lineNumber: number,
+  filePath: string,
+  addFinding: AddFindingFn
+): void {
+  const assignMatch = line.match(SECRET_ASSIGNMENT_REGEX);
+  const candidate = assignMatch?.[1];
+  if (!candidate) return;
 
-  const criticalCount = findings.filter((f) => f.severity === 'critical').length;
-  const highCount = findings.filter((f) => f.severity === 'high').length;
-  const mediumCount = findings.filter((f) => f.severity === 'medium').length;
+  const isNonSecret =
+    candidate.includes('/') ||
+    candidate.startsWith('http') ||
+    PLACEHOLDER_REGEX.test(candidate);
+  if (isNonSecret) return;
 
-  const checklist: SecurityChecklistItem[] = CHECKLIST_META.map((meta) => {
+  const entropy = computeShannonEntropy(candidate);
+  if (entropy < 4.2) return;
+
+  addFinding({
+    id: 'secret-high-entropy',
+    category: 'leaked_secrets',
+    severity: 'high',
+    title: `High-Entropy Secret Literal (H = ${entropy.toFixed(2)} bits)`,
+    file: filePath,
+    line: lineNumber,
+    evidence: maskSecret(candidate),
+    fix: 'Move this secret literal into an environment variable and rotate the credential if already pushed.',
+  });
+}
+
+function scanCodeRules(
+  line: string,
+  lineNumber: number,
+  filePath: string,
+  addFinding: AddFindingFn
+): void {
+  for (const rule of CODE_RULES) {
+    if (!rule.pattern.test(line)) continue;
+    addFinding({
+      id: rule.id,
+      category: rule.category,
+      severity: rule.severity,
+      title: rule.title,
+      file: filePath,
+      line: lineNumber,
+      evidence: line.trim().slice(0, 110),
+      fix: rule.fix,
+    });
+  }
+}
+
+function scanSourceLine(
+  line: string,
+  lineNumber: number,
+  filePath: string,
+  addFinding: AddFindingFn
+): void {
+  if (!line.trim()) return;
+  scanKnownSecrets(line, lineNumber, filePath, addFinding);
+  if (isCommentOnlyLine(line)) return;
+  scanHighEntropyLiteral(line, lineNumber, filePath, addFinding);
+  scanCodeRules(line, lineNumber, filePath, addFinding);
+}
+
+function scanSourceFile(file: SourceFile, addFinding: AddFindingFn): void {
+  file.content
+    .split(/\r?\n/)
+    .forEach((line, idx) => scanSourceLine(line, idx + 1, file.path, addFinding));
+}
+
+function buildChecklist(findings: SecurityFinding[]): SecurityChecklistItem[] {
+  return CHECKLIST_META.map((meta) => {
     const matching = findings.filter((f) => f.category === meta.id);
     const hasCritical = matching.some((f) => f.severity === 'critical');
     const status: SecurityCheckStatus =
@@ -478,6 +474,47 @@ export function analyzeRepoSecurity(input: SecurityScanInput): SecurityReport {
       count: matching.length,
     };
   });
+}
+
+/**
+ * Deterministic Stage 4 DevSecOps scanner:
+ * traces sensitive documents, hardcoded/high-entropy secrets, client bundle leaks,
+ * injection/XSS sinks, and misconfigured open zones before deployment.
+ */
+export function analyzeRepoSecurity(input: SecurityScanInput): SecurityReport {
+  const { allRepoPaths, files } = input;
+  const findings: SecurityFinding[] = [];
+  const seenKeys = new Set<string>();
+
+  const addFinding: AddFindingFn = (finding) => {
+    const dedupeKey = `${finding.id}::${finding.file}`;
+    if (seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+    findings.push(finding);
+  };
+
+  allRepoPaths.forEach((path) => inspectRepoPath(path, addFinding));
+
+  const hasGitignore = allRepoPaths.some((p) => /(^|\/)\.gitignore$/i.test(p));
+  if (!hasGitignore && allRepoPaths.length > 0) {
+    addFinding({
+      id: 'file-missing-gitignore',
+      category: 'sensitive_files',
+      severity: 'medium',
+      title: 'Missing .gitignore File',
+      file: '(repo root)',
+      evidence: 'No .gitignore detected in repository root',
+      fix: 'Add a .gitignore blocking .env*, node_modules, build artifacts, and local secret files.',
+    });
+  }
+
+  files.forEach((file) => scanSourceFile(file, addFinding));
+
+  findings.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+
+  const criticalCount = findings.filter((f) => f.severity === 'critical').length;
+  const highCount = findings.filter((f) => f.severity === 'high').length;
+  const mediumCount = findings.filter((f) => f.severity === 'medium').length;
 
   const status: SecurityReport['status'] =
     criticalCount > 0 ? 'critical' : findings.length > 0 ? 'warning' : 'safe';
@@ -487,7 +524,7 @@ export function analyzeRepoSecurity(input: SecurityScanInput): SecurityReport {
     criticalCount,
     highCount,
     mediumCount,
-    checklist,
-    findings: limitedFindings,
+    checklist: buildChecklist(findings),
+    findings: findings.slice(0, MAX_FINDINGS),
   };
 }
