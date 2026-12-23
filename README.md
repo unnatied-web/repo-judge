@@ -1,92 +1,51 @@
-# RepoJudge
+# Unnatied's RepoJudge
 
-RepoJudge is a free, open-source static code and architecture auditor for public GitHub repositories, paired with a local AI recruiter verdict powered by Ollama. Paste any public repository URL to inspect circular imports, unreachable orphan files, cyclomatic complexity, copy-pasted code blocks, and repository hygiene before sharing a project on your resume.
+**Live Demo:** https://repo-judge.vercel.app
 
-## Why RepoJudge
+Audit any public GitHub repository before putting it on your resume or deploying it. RepoJudge combines custom static analysis algorithms, a deterministic pre-deployment security scanner, an interactive dependency graph, and a cloud AI recruiter verdict.
 
-Most student repositories look fine from the file tree while hiding structural debt underneath: deeply nested conditionals, dead files, duplicated code blocks, committed `.env` secrets, or single-commit dumps. RepoJudge separates deterministic static analysis from LLM commentary—every score is computed locally using explicit data structures and algorithms, while Ollama is used strictly to turn verified metrics and code snippets into blunt, actionable engineering feedback.
+## Core Analysis Engines
 
-## Core Analysis Pipeline
+Every audit scans supported source files (`.ts`, `.tsx`, `.js`, `.jsx`, `.py`, `.java`) across five custom DSA engines, a Stage 4 DevSecOps security gate, and repository hygiene checks:
 
-Every audit fetches up to 35 prioritized source files (`.ts`, `.tsx`, `.js`, `.jsx`, `.py`, `.java`) from a public repository and runs five custom DSA modules plus deterministic hygiene checks:
+- **Dependency Graph (`src/lib/dsa/directedGraph.ts`)** — Builds an internal import graph, runs 3-color DFS to detect circular imports, and runs BFS from entry points (Next.js routes, `main`/`index` files, tests, and config files like `vitest.config.ts`) to flag orphan files.
+- **Complexity Analyzer (`src/lib/dsa/astComplexity.ts`)** — Walks the TypeScript/JavaScript AST for exact cyclomatic complexity and nesting depth, with indentation and brace heuristics for Python and Java.
+- **Top Offenders Ranking (`src/lib/dsa/maxHeap.ts`)** — Ranks high-risk files by cyclomatic complexity, nesting depth, line count, and coupling using a max-heap.
+- **Duplicate Code Detector (`src/lib/dsa/duplicateHasher.ts`)** — Uses Rabin-Karp rolling hashing with exact-line verification to detect cloned code blocks in expected linear time.
+- **Commit-Versioned Cache (`src/lib/dsa/lruCache.ts`)** — Caches audit reports keyed by repository and latest commit SHA using an LRU cache.
+- **Security & Exposure Gate (`src/lib/dsa/securityScanner.ts`)** — Runs five static checks: sensitive committed files (`.env`, private keys, credential docs, raw DB dumps), provider API key signatures and Shannon entropy detection, client-bundle public env leaks, injection/XSS/RCE sinks, and transport/auth/CORS misconfigurations. Evidence is masked (`****`), and critical findings hard-cap the final score at 39 or below.
 
-| Module | Data Structure / Algorithm | Purpose | Time Complexity |
-| :--- | :--- | :--- | :--- |
-| `directedGraph.ts` | Adjacency List, 3-Color DFS, Multi-Source BFS | Detects circular imports without diamond false positives and flags unreachable orphan files | $O(V + E)$ |
-| `astComplexity.ts` | TypeScript Compiler AST DFS & Monotonic Block Stack | Measures cyclomatic complexity and maximum nesting depth across JS/TS, Python, and Java | $O(N)$ |
-| `maxHeap.ts` | Binary Max-Heap | Extracts the top 3 highest-risk offender files by complexity, nesting, size, and coupling | $O(F + K \log F)$ |
-| `duplicateHasher.ts` | Rabin-Karp Rolling Hash (5-line sliding window) | Finds normalized copy-pasted blocks across and within files | $O(N)$ |
-| `lruCache.ts` | Hash Map + Doubly Linked List | Caches completed audits in memory using commit-versioned keys (`owner/repo@sha:mode`) | $O(1)$ |
+## AI Recruiter Verdict
 
-## Hygiene Checks & Scoring Rubric
-
-Every repository starts at **100** and loses capped points for architectural and hygiene red flags:
-
-- **Leaked Secrets:** Flags committed `.env` files (excluding `.example` / `.template`) and regex matches for common API keys and private key blocks.
-- **README Quality:** Verifies a root README exists and contains at least 200 words of non-code documentation.
-- **Automated Tests:** Scans the repository tree for standard unit or integration test files.
-- **Commit History:** Flags single-commit repository dumps.
-
-Final scores map to four tiers:
-- **85 – 100 (`Market-Ready`):** Clean dependency graph, controlled complexity, tests, and solid documentation.
-- **65 – 84 (`Resume-Ready`):** Solid engineering structure with minor hygiene or complexity debt.
-- **40 – 64 (`Lacking`):** Noticeable structural debt, high complexity, clones, or missing fundamentals.
-- **0 – 39 (`Total Trash`):** Severe architectural issues, leaked secrets, or unmaintained dumps.
+When enabled, RepoJudge sends the computed metrics and redacted security findings to a cloud AI reviewer (`src/lib/ai.ts`) powered by **Groq (`openai/gpt-oss-120b`)** as primary with **Google Gemini (`gemini-3.8-flash`)** fallback, protected by per-IP rate limiting.
 
 ## Tech Stack
 
-- **Framework:** Next.js (App Router), React, TypeScript
-- **Styling & Visualization:** Tailwind CSS, Lucide React, React Flow (`@xyflow/react`)
-- **Static Parsing:** TypeScript Compiler API (`typescript`)
-- **Local AI:** Ollama (`/api/chat`, offline-safe fallback when Ollama is stopped)
+- **Frontend & API:** Next.js 16, React 19, TypeScript, Tailwind CSS v4
+- **Graph & UI:** `@xyflow/react` and `lucide-react`
+- **Testing & CI:** Vitest unit test suite (`tests/`) with GitHub Actions (`.github/workflows/ci.yml`) running `next typegen`, `tsc --noEmit`, and `npm test` on every push
 
-## Running Locally
-
-### 1. Install Dependencies
+## Local Development
 
 ```bash
-git clone [https://github.com/unnatied-web/repo-judge.git](https://github.com/unnatied-web/repo-judge.git)
-cd repo-judge
-npm install
+npm install --legacy-peer-deps
 ```
 
-### 2. Configure Environment Variables (Optional)
-
-Create a `.env.local` file in the project root if you want a higher GitHub API rate limit or a custom Ollama model:
-
-```env
-# Optional: raises GitHub API limit from 60/hr to 5,000/hr
-GITHUB_TOKEN=
-
-# Optional local Ollama overrides
-OLLAMA_URL=http://localhost:11434
-OLLAMA_MODEL=granite4:3b
-```
-
-### 3. Pull a Local Model (Optional for AI Verdict)
-
-RepoJudge works completely offline without Ollama by returning the static DSA report on its own. To enable the AI recruiter verdict:
-
-```bash
-ollama pull granite4:3b
-ollama serve
-```
-
-### 4. Start the Development Server
+Copy `.env.example` to `.env.local` and add your `GROQ_API_KEY` and `GEMINI_API_KEY` (plus an optional read-only `GITHUB_TOKEN` for higher GitHub API rate limits), then start the dev server:
 
 ```bash
 npm run dev
 ```
 
-Open `http://localhost:3000`, paste any public GitHub URL (or press `/` to focus the search bar), and click **Audit repository**.
+## Verification
 
-## API Reference
-
-`POST /api/audit` accepts a JSON body and returns the full `AuditReport` payload:
-
-```json
-{
-  "repoUrl": "[https://github.com/unnatied-web/repo-judge](https://github.com/unnatied-web/repo-judge)",
-  "includeAI": true
-}
+```bash
+npx next typegen
+npx tsc --noEmit
+npm test
+npm run build
 ```
+
+## Self-Audit Benchmark
+
+Auditing `unnatied-web/repo-judge` itself scores **89/100 (Market-Ready)** with 0 circular imports, 0 orphan files, 4/4 repository hygiene checks passing, and 5/5 security checks passing.
