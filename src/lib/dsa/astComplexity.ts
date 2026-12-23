@@ -6,103 +6,90 @@ import type {
   SupportedLanguage,
 } from '../types';
 
-function getScriptKind(language: SupportedLanguage): ts.ScriptKind {
-  switch (language) {
-    case 'tsx':
-      return ts.ScriptKind.TSX;
-    case 'js':
-      return ts.ScriptKind.JS;
-    case 'jsx':
-      return ts.ScriptKind.JSX;
-    default:
-      return ts.ScriptKind.TS;
-  }
+interface ComplexityMetrics {
+  cyclomaticComplexity: number;
+  maxNestingDepth: number;
 }
 
-function isAstSupported(language: SupportedLanguage): boolean {
-  return (
-    language === 'ts' ||
-    language === 'tsx' ||
-    language === 'js' ||
-    language === 'jsx'
+const AST_LANGUAGES = new Set<SupportedLanguage>(['ts', 'tsx', 'js', 'jsx']);
+
+const SCRIPT_KIND_MAP: Partial<Record<SupportedLanguage, ts.ScriptKind>> = {
+  tsx: ts.ScriptKind.TSX,
+  js: ts.ScriptKind.JS,
+  jsx: ts.ScriptKind.JSX,
+};
+
+const LOOP_KINDS = new Set<ts.SyntaxKind>([
+  ts.SyntaxKind.ForStatement,
+  ts.SyntaxKind.ForInStatement,
+  ts.SyntaxKind.ForOfStatement,
+  ts.SyntaxKind.WhileStatement,
+  ts.SyntaxKind.DoStatement,
+]);
+
+const NESTING_ONLY_KINDS = new Set<ts.SyntaxKind>([
+  ts.SyntaxKind.SwitchStatement,
+  ts.SyntaxKind.TryStatement,
+]);
+
+const BRANCH_ONLY_KINDS = new Set<ts.SyntaxKind>([
+  ts.SyntaxKind.CaseClause,
+  ts.SyntaxKind.CatchClause,
+  ts.SyntaxKind.ConditionalExpression,
+]);
+
+const LOGICAL_OP_KINDS = new Set<ts.SyntaxKind>([
+  ts.SyntaxKind.AmpersandAmpersandToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.QuestionQuestionToken,
+]);
+
+function isElseIfNode(node: ts.Node): boolean {
+  const parent = node.parent;
+  return Boolean(
+    parent && ts.isIfStatement(parent) && parent.elseStatement === node
   );
+}
+
+function isLogicalBinary(node: ts.Node): boolean {
+  if (node.kind !== ts.SyntaxKind.BinaryExpression) return false;
+  return LOGICAL_OP_KINDS.has((node as ts.BinaryExpression).operatorToken.kind);
 }
 
 /**
  * Walks the real JS/TS Abstract Syntax Tree (AST) via recursive DFS in O(N) nodes.
  */
-function analyzeWithTypeScriptAST(file: SourceFile): {
-  cyclomaticComplexity: number;
-  maxNestingDepth: number;
-} {
+function analyzeWithTypeScriptAST(file: SourceFile): ComplexityMetrics {
   const sourceFile = ts.createSourceFile(
     file.path,
     file.content,
     ts.ScriptTarget.Latest,
     true,
-    getScriptKind(file.language)
+    SCRIPT_KIND_MAP[file.language] ?? ts.ScriptKind.TS
   );
 
   let cyclomaticComplexity = 1; // Base path through the file
   let maxNestingDepth = 0;
 
   const visit = (node: ts.Node, currentDepth: number): void => {
-    let addsBranch = false;
-    let addsNesting = false;
+    const isIf = node.kind === ts.SyntaxKind.IfStatement;
+    const isLoop = LOOP_KINDS.has(node.kind);
 
-    switch (node.kind) {
-      case ts.SyntaxKind.IfStatement: {
-        addsBranch = true;
-        // Don't double-count nesting for "else if" chains
-        const parent = node.parent;
-        const isElseIf =
-          parent &&
-          ts.isIfStatement(parent) &&
-          parent.elseStatement === node;
-        addsNesting = !isElseIf;
-        break;
-      }
-      case ts.SyntaxKind.ForStatement:
-      case ts.SyntaxKind.ForInStatement:
-      case ts.SyntaxKind.ForOfStatement:
-      case ts.SyntaxKind.WhileStatement:
-      case ts.SyntaxKind.DoStatement:
-        addsBranch = true;
-        addsNesting = true;
-        break;
-      case ts.SyntaxKind.SwitchStatement:
-      case ts.SyntaxKind.TryStatement:
-        addsNesting = true;
-        break;
-      case ts.SyntaxKind.CaseClause:
-      case ts.SyntaxKind.CatchClause:
-      case ts.SyntaxKind.ConditionalExpression:
-        addsBranch = true;
-        break;
-      case ts.SyntaxKind.BinaryExpression: {
-        const binary = node as ts.BinaryExpression;
-        const op = binary.operatorToken.kind;
-        if (
-          op === ts.SyntaxKind.AmpersandAmpersandToken ||
-          op === ts.SyntaxKind.BarBarToken ||
-          op === ts.SyntaxKind.QuestionQuestionToken
-        ) {
-          addsBranch = true;
-        }
-        break;
-      }
-      default:
-        break;
-    }
+    const addsBranch =
+      isIf ||
+      isLoop ||
+      BRANCH_ONLY_KINDS.has(node.kind) ||
+      isLogicalBinary(node);
 
-    if (addsBranch) {
-      cyclomaticComplexity++;
-    }
+    const addsNesting =
+      isLoop ||
+      NESTING_ONLY_KINDS.has(node.kind) ||
+      (isIf && !isElseIfNode(node));
+
+    if (addsBranch) cyclomaticComplexity++;
 
     const nextDepth = addsNesting ? currentDepth + 1 : currentDepth;
-    if (nextDepth > maxNestingDepth) {
-      maxNestingDepth = nextDepth;
-    }
+    maxNestingDepth = Math.max(maxNestingDepth, nextDepth);
 
     ts.forEachChild(node, (child) => visit(child, nextDepth));
   };
@@ -111,18 +98,22 @@ function analyzeWithTypeScriptAST(file: SourceFile): {
   return { cyclomaticComplexity, maxNestingDepth };
 }
 
+function popFinishedIndentBlocks(indentStack: number[], indent: number): void {
+  while (
+    indentStack.length > 0 &&
+    indentStack[indentStack.length - 1] >= indent
+  ) {
+    indentStack.pop();
+  }
+}
+
 /**
  * Indentation-stack heuristic parser for Python files in O(N) lines.
  */
-function analyzePythonHeuristic(content: string): {
-  cyclomaticComplexity: number;
-  maxNestingDepth: number;
-} {
+function analyzePythonHeuristic(content: string): ComplexityMetrics {
   const lines = content.split(/\r?\n/);
   let cyclomaticComplexity = 1;
   let maxNestingDepth = 0;
-
-  // Monotonic stack of active control-flow indentation levels
   const indentStack: number[] = [];
 
   for (const rawLine of lines) {
@@ -133,80 +124,68 @@ function analyzePythonHeuristic(content: string): {
     const indent = expanded.length - expanded.trimStart().length;
     const trimmed = expanded.trim();
 
-    // Pop finished blocks whose indentation is >= current line's indentation
-    while (
-      indentStack.length > 0 &&
-      indentStack[indentStack.length - 1] >= indent
-    ) {
-      indentStack.pop();
-    }
+    popFinishedIndentBlocks(indentStack, indent);
 
-    const isControlBlock =
-      /^(if|for|while|try|with|match)\b/.test(trimmed) && trimmed.endsWith(':');
-    const isBranchKeyword = /^(if|elif|for|while|except|case)\b/.test(trimmed);
-
-    if (isBranchKeyword) {
+    if (/^(if|elif|for|while|except|case)\b/.test(trimmed)) {
       cyclomaticComplexity++;
     }
 
     const logicalOps = trimmed.match(/\b(and|or)\b/g);
-    if (logicalOps) {
-      cyclomaticComplexity += logicalOps.length;
-    }
+    cyclomaticComplexity += logicalOps?.length ?? 0;
+
+    const isControlBlock =
+      /^(if|for|while|try|with|match)\b/.test(trimmed) && trimmed.endsWith(':');
 
     if (isControlBlock) {
       indentStack.push(indent);
-      if (indentStack.length > maxNestingDepth) {
-        maxNestingDepth = indentStack.length;
-      }
+      maxNestingDepth = Math.max(maxNestingDepth, indentStack.length);
     }
   }
 
   return { cyclomaticComplexity, maxNestingDepth };
 }
 
+function updateBraceDepth(
+  line: string,
+  state: { braceDepth: number; maxNestingDepth: number }
+): void {
+  for (const ch of line) {
+    if (ch === '{') {
+      state.braceDepth++;
+      // Subtract 2 typical outer levels (class + method) to approximate control nesting
+      state.maxNestingDepth = Math.max(
+        state.maxNestingDepth,
+        state.braceDepth - 2
+      );
+    } else if (ch === '}') {
+      state.braceDepth = Math.max(0, state.braceDepth - 1);
+    }
+  }
+}
+
 /**
  * Brace-depth heuristic parser for Java and other C-style files in O(N) lines.
  */
-function analyzeBraceHeuristic(content: string): {
-  cyclomaticComplexity: number;
-  maxNestingDepth: number;
-} {
+function analyzeBraceHeuristic(content: string): ComplexityMetrics {
   const stripped = content
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\/\/.*$/gm, '');
-  const lines = stripped.split(/\r?\n/);
 
   let cyclomaticComplexity = 1;
-  let maxNestingDepth = 0;
-  let braceDepth = 0;
+  const braceState = { braceDepth: 0, maxNestingDepth: 0 };
 
-  for (const rawLine of lines) {
+  for (const rawLine of stripped.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
 
     const branchMatches = line.match(
       /\b(if|for|while|case|catch)\b|&&|\|\||\?/g
     );
-    if (branchMatches) {
-      cyclomaticComplexity += branchMatches.length;
-    }
-
-    for (let i = 0; i < line.length; i++) {
-      if (line[i] === '{') {
-        braceDepth++;
-        // Subtract 2 typical outer levels (class + method) to approximate control nesting
-        const controlNesting = Math.max(0, braceDepth - 2);
-        if (controlNesting > maxNestingDepth) {
-          maxNestingDepth = controlNesting;
-        }
-      } else if (line[i] === '}') {
-        braceDepth = Math.max(0, braceDepth - 1);
-      }
-    }
+    cyclomaticComplexity += branchMatches?.length ?? 0;
+    updateBraceDepth(line, braceState);
   }
 
-  return { cyclomaticComplexity, maxNestingDepth };
+  return { cyclomaticComplexity, maxNestingDepth: braceState.maxNestingDepth };
 }
 
 function computeOffenderScore(metrics: {
@@ -224,6 +203,25 @@ function computeOffenderScore(metrics: {
   return Math.round(raw * 10) / 10;
 }
 
+function measureFile(file: SourceFile): {
+  analysisMode: 'ast' | 'heuristic';
+  metrics: ComplexityMetrics;
+} {
+  if (AST_LANGUAGES.has(file.language)) {
+    return { analysisMode: 'ast', metrics: analyzeWithTypeScriptAST(file) };
+  }
+  if (file.language === 'py') {
+    return {
+      analysisMode: 'heuristic',
+      metrics: analyzePythonHeuristic(file.content),
+    };
+  }
+  return {
+    analysisMode: 'heuristic',
+    metrics: analyzeBraceHeuristic(file.content),
+  };
+}
+
 /**
  * Analyzes complexity and computes offender scores for all source files.
  */
@@ -231,54 +229,33 @@ export function analyzeFilesComplexity(
   files: SourceFile[],
   graph?: DependencyGraphResult
 ): FileComplexity[] {
-  const degreeMap = new Map<string, { fanIn: number; fanOut: number }>();
-  if (graph) {
-    for (const node of graph.nodes) {
-      degreeMap.set(node.path, {
-        fanIn: node.inDegree,
-        fanOut: node.outDegree,
-      });
-    }
-  }
+  const degreeMap = new Map(
+    (graph?.nodes ?? []).map((node) => [
+      node.path,
+      { fanIn: node.inDegree, fanOut: node.outDegree },
+    ])
+  );
 
   return files.map((file) => {
-    let analysisMode: 'ast' | 'heuristic' = 'heuristic';
-    let cyclomaticComplexity = 1;
-    let maxNestingDepth = 0;
-
-    if (isAstSupported(file.language)) {
-      analysisMode = 'ast';
-      ({ cyclomaticComplexity, maxNestingDepth } =
-        analyzeWithTypeScriptAST(file));
-    } else if (file.language === 'py') {
-      ({ cyclomaticComplexity, maxNestingDepth } = analyzePythonHeuristic(
-        file.content
-      ));
-    } else {
-      ({ cyclomaticComplexity, maxNestingDepth } = analyzeBraceHeuristic(
-        file.content
-      ));
-    }
-
+    const { analysisMode, metrics } = measureFile(file);
     const degrees = degreeMap.get(file.path) ?? { fanIn: 0, fanOut: 0 };
-    const offenderScore = computeOffenderScore({
-      cyclomaticComplexity,
-      maxNestingDepth,
-      lineCount: file.lineCount,
-      fanIn: degrees.fanIn,
-      fanOut: degrees.fanOut,
-    });
 
     return {
       path: file.path,
       language: file.language,
       analysisMode,
-      cyclomaticComplexity,
-      maxNestingDepth,
+      cyclomaticComplexity: metrics.cyclomaticComplexity,
+      maxNestingDepth: metrics.maxNestingDepth,
       lineCount: file.lineCount,
       fanIn: degrees.fanIn,
       fanOut: degrees.fanOut,
-      offenderScore,
+      offenderScore: computeOffenderScore({
+        cyclomaticComplexity: metrics.cyclomaticComplexity,
+        maxNestingDepth: metrics.maxNestingDepth,
+        lineCount: file.lineCount,
+        fanIn: degrees.fanIn,
+        fanOut: degrees.fanOut,
+      }),
     };
   });
 }
