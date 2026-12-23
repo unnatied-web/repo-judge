@@ -18,6 +18,14 @@ interface WindowOccurrence {
   lines: string[];
 }
 
+interface CloneScanState {
+  hashBuckets: Map<number, WindowOccurrence[]>;
+  duplicatedLineKeys: Set<string>;
+  samplePairs: DuplicateSample[];
+  totalNormalizedLines: number;
+  duplicateBlockCount: number;
+}
+
 function hashLine(text: string): number {
   let h = 0;
   for (let i = 0; i < text.length; i++) {
@@ -33,52 +41,238 @@ function stripBlockCommentsPreserveLines(content: string): string {
   );
 }
 
+function isSkippableLine(line: string): boolean {
+  return (
+    line.length < 4 ||
+    /^[\{\}\[\]\(\);,]+$/.test(line) ||
+    /^import\s+/.test(line)
+  );
+}
+
 function normalizeFileLines(file: SourceFile): NormalizedLine[] {
   const withoutBlocks =
     file.language === 'py'
       ? file.content
       : stripBlockCommentsPreserveLines(file.content);
 
+  const commentRegex = file.language === 'py' ? /#.*$/ : /\/\/.*$/;
   const rawLines = withoutBlocks.split(/\r?\n/);
   const normalized: NormalizedLine[] = [];
 
   for (let i = 0; i < rawLines.length; i++) {
-    let line = rawLines[i];
+    const cleaned = rawLines[i]
+      .replace(commentRegex, '')
+      .replace(/\s+/g, ' ')
+      .trim();
 
-    // Strip single-line comments
-    if (file.language === 'py') {
-      line = line.replace(/#.*$/, '');
-    } else {
-      line = line.replace(/\/\/.*$/, '');
-    }
-
-    // Collapse whitespace and trim
-    line = line.replace(/\s+/g, ' ').trim();
-
-    // Skip empty lines and pure structural noise (single braces/brackets/imports)
-    if (
-      line.length < 4 ||
-      /^[\{\}\[\]\(\);,]+$/.test(line) ||
-      /^import\s+/.test(line)
-    ) {
-      continue;
-    }
+    if (isSkippableLine(cleaned)) continue;
 
     normalized.push({
-      text: line,
+      text: cleaned,
       originalLine: i + 1,
-      hash: hashLine(line),
+      hash: hashLine(cleaned),
     });
   }
 
   return normalized;
 }
 
-function windowsMatchExactly(a: string[], b: NormalizedLine[], startB: number): boolean {
+function windowsMatchExactly(
+  a: string[],
+  b: NormalizedLine[],
+  startB: number
+): boolean {
   for (let i = 0; i < a.length; i++) {
     if (a[i] !== b[startB + i].text) return false;
   }
   return true;
+}
+
+function computeHighestPower(windowSize: number): number {
+  let highestPower = 1;
+  for (let i = 1; i < windowSize; i++) {
+    highestPower = (highestPower * WINDOW_BASE) % MOD;
+  }
+  return highestPower;
+}
+
+function computeInitialHash(
+  normLines: NormalizedLine[],
+  windowSize: number
+): number {
+  let rollingHash = 0;
+  for (let i = 0; i < windowSize; i++) {
+    rollingHash = (rollingHash * WINDOW_BASE + normLines[i].hash) % MOD;
+  }
+  return rollingHash;
+}
+
+function slideRollingHash(
+  currentHash: number,
+  outgoingHash: number,
+  incomingHash: number,
+  highestPower: number
+): number {
+  const outTerm = (outgoingHash * highestPower) % MOD;
+  const withoutOutgoing = (currentHash - outTerm + MOD) % MOD;
+  return (withoutOutgoing * WINDOW_BASE + incomingHash) % MOD;
+}
+
+function findMatchingOccurrence(
+  bucket: WindowOccurrence[] | undefined,
+  filePath: string,
+  startIdx: number,
+  normLines: NormalizedLine[],
+  windowSize: number
+): WindowOccurrence | null {
+  if (!bucket) return null;
+
+  for (const candidate of bucket) {
+    const isOverlappingSameFile =
+      candidate.filePath === filePath &&
+      Math.abs(candidate.normStartIdx - startIdx) < windowSize;
+
+    if (isOverlappingSameFile) continue;
+
+    // Exact verification eliminates hash-collision false positives
+    if (windowsMatchExactly(candidate.lines, normLines, startIdx)) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+function markDuplicatedLines(
+  duplicatedLineKeys: Set<string>,
+  filePath: string,
+  startIdx: number,
+  matched: WindowOccurrence,
+  windowSize: number
+): void {
+  for (let offset = 0; offset < windowSize; offset++) {
+    duplicatedLineKeys.add(`${filePath}:${startIdx + offset}`);
+    duplicatedLineKeys.add(
+      `${matched.filePath}:${matched.normStartIdx + offset}`
+    );
+  }
+}
+
+function maybeRecordSamplePair(
+  samplePairs: DuplicateSample[],
+  matched: WindowOccurrence,
+  filePath: string,
+  normLines: NormalizedLine[],
+  startIdx: number,
+  windowSize: number
+): void {
+  if (samplePairs.length >= 5) return;
+
+  const originalStartLine = normLines[startIdx].originalLine;
+  const alreadyNearSaved = samplePairs.some(
+    (pair) =>
+      pair.fileA === matched.filePath &&
+      pair.fileB === filePath &&
+      Math.abs(pair.startLineB - originalStartLine) <= windowSize
+  );
+  if (alreadyNearSaved) return;
+
+  samplePairs.push({
+    fileA: matched.filePath,
+    fileB: filePath,
+    startLineA: matched.originalStartLine,
+    startLineB: originalStartLine,
+    preview: normLines
+      .slice(startIdx, startIdx + 3)
+      .map((l) => l.text)
+      .join(' | ')
+      .slice(0, 140),
+  });
+}
+
+function recordWindowOccurrence(
+  hashBuckets: Map<number, WindowOccurrence[]>,
+  rollingHash: number,
+  entry: WindowOccurrence
+): void {
+  const bucket = hashBuckets.get(rollingHash);
+  if (bucket) {
+    bucket.push(entry);
+  } else {
+    hashBuckets.set(rollingHash, [entry]);
+  }
+}
+
+function processWindow(
+  filePath: string,
+  normLines: NormalizedLine[],
+  startIdx: number,
+  rollingHash: number,
+  windowSize: number,
+  state: CloneScanState
+): void {
+  const bucket = state.hashBuckets.get(rollingHash);
+  const matched = findMatchingOccurrence(
+    bucket,
+    filePath,
+    startIdx,
+    normLines,
+    windowSize
+  );
+
+  if (matched) {
+    state.duplicateBlockCount++;
+    markDuplicatedLines(
+      state.duplicatedLineKeys,
+      filePath,
+      startIdx,
+      matched,
+      windowSize
+    );
+    maybeRecordSamplePair(
+      state.samplePairs,
+      matched,
+      filePath,
+      normLines,
+      startIdx,
+      windowSize
+    );
+    return;
+  }
+
+  recordWindowOccurrence(state.hashBuckets, rollingHash, {
+    filePath,
+    normStartIdx: startIdx,
+    originalStartLine: normLines[startIdx].originalLine,
+    lines: normLines.slice(startIdx, startIdx + windowSize).map((l) => l.text),
+  });
+}
+
+function scanFileForClones(
+  file: SourceFile,
+  windowSize: number,
+  highestPower: number,
+  state: CloneScanState
+): void {
+  const normLines = normalizeFileLines(file);
+  state.totalNormalizedLines += normLines.length;
+  if (normLines.length < windowSize) return;
+
+  // 1) Initial hash for lines [0 .. windowSize - 1]
+  let rollingHash = computeInitialHash(normLines, windowSize);
+  processWindow(file.path, normLines, 0, rollingHash, windowSize, state);
+
+  // 2) O(1) slide across remaining windows
+  const totalWindows = normLines.length - windowSize + 1;
+  for (let i = 1; i < totalWindows; i++) {
+    rollingHash = slideRollingHash(
+      rollingHash,
+      normLines[i - 1].hash,
+      normLines[i + windowSize - 1].hash,
+      highestPower
+    );
+    processWindow(file.path, normLines, i, rollingHash, windowSize, state);
+  }
 }
 
 /**
@@ -93,119 +287,27 @@ export function detectDuplicateCode(
     return { duplicationPercent: 0, duplicateBlockCount: 0, samplePairs: [] };
   }
 
-  // Precompute WINDOW_BASE^(windowSize - 1) % MOD for O(1) outgoing-line removal
-  let highestPower = 1;
-  for (let i = 1; i < windowSize; i++) {
-    highestPower = (highestPower * WINDOW_BASE) % MOD;
-  }
+  const highestPower = computeHighestPower(windowSize);
+  const state: CloneScanState = {
+    hashBuckets: new Map(),
+    duplicatedLineKeys: new Set(),
+    samplePairs: [],
+    totalNormalizedLines: 0,
+    duplicateBlockCount: 0,
+  };
 
-  const hashBuckets = new Map<number, WindowOccurrence[]>();
-  const duplicatedLineKeys = new Set<string>();
-  const samplePairs: DuplicateSample[] = [];
-  let totalNormalizedLines = 0;
-  let duplicateBlockCount = 0;
-
-  for (const file of files) {
-    const normLines = normalizeFileLines(file);
-    totalNormalizedLines += normLines.length;
-
-    if (normLines.length < windowSize) continue;
-
-    // 1) Compute initial hash for lines [0 .. windowSize - 1]
-    let rollingHash = 0;
-    for (let i = 0; i < windowSize; i++) {
-      rollingHash = (rollingHash * WINDOW_BASE + normLines[i].hash) % MOD;
-    }
-
-    const totalWindows = normLines.length - windowSize + 1;
-
-    for (let i = 0; i < totalWindows; i++) {
-      if (i > 0) {
-        // 2) O(1) slide: drop outgoing line at (i - 1), append incoming line at (i + windowSize - 1)
-        const outTerm = (normLines[i - 1].hash * highestPower) % MOD;
-        rollingHash = (rollingHash - outTerm + MOD) % MOD;
-        rollingHash =
-          (rollingHash * WINDOW_BASE + normLines[i + windowSize - 1].hash) % MOD;
-      }
-
-      const bucket = hashBuckets.get(rollingHash);
-      let matchedOccurrence: WindowOccurrence | null = null;
-
-      if (bucket) {
-        for (const candidate of bucket) {
-          // Ignore overlapping windows inside the same file
-          if (
-            candidate.filePath === file.path &&
-            Math.abs(candidate.normStartIdx - i) < windowSize
-          ) {
-            continue;
-          }
-
-          // Exact verification eliminates hash-collision false positives
-          if (windowsMatchExactly(candidate.lines, normLines, i)) {
-            matchedOccurrence = candidate;
-            break;
-          }
-        }
-      }
-
-      if (matchedOccurrence) {
-        duplicateBlockCount++;
-
-        for (let offset = 0; offset < windowSize; offset++) {
-          duplicatedLineKeys.add(`${file.path}:${i + offset}`);
-          duplicatedLineKeys.add(
-            `${matchedOccurrence.filePath}:${matchedOccurrence.normStartIdx + offset}`
-          );
-        }
-
-        // Keep up to 5 distinct sample clone pairs for the dashboard
-        if (samplePairs.length < 5) {
-          const alreadyNearSaved = samplePairs.some(
-            (pair) =>
-              pair.fileA === matchedOccurrence!.filePath &&
-              pair.fileB === file.path &&
-              Math.abs(pair.startLineB - normLines[i].originalLine) <= windowSize
-          );
-
-          if (!alreadyNearSaved) {
-            samplePairs.push({
-              fileA: matchedOccurrence.filePath,
-              fileB: file.path,
-              startLineA: matchedOccurrence.originalStartLine,
-              startLineB: normLines[i].originalLine,
-              preview: normLines
-                .slice(i, i + 3)
-                .map((l) => l.text)
-                .join(' | ')
-                .slice(0, 140),
-            });
-          }
-        }
-      } else {
-        const entry: WindowOccurrence = {
-          filePath: file.path,
-          normStartIdx: i,
-          originalStartLine: normLines[i].originalLine,
-          lines: normLines.slice(i, i + windowSize).map((l) => l.text),
-        };
-        if (bucket) {
-          bucket.push(entry);
-        } else {
-          hashBuckets.set(rollingHash, [entry]);
-        }
-      }
-    }
-  }
+  files.forEach((file) =>
+    scanFileForClones(file, windowSize, highestPower, state)
+  );
 
   const rawPercent =
-    totalNormalizedLines > 0
-      ? (duplicatedLineKeys.size / totalNormalizedLines) * 100
+    state.totalNormalizedLines > 0
+      ? (state.duplicatedLineKeys.size / state.totalNormalizedLines) * 100
       : 0;
 
   return {
     duplicationPercent: Math.min(100, Math.round(rawPercent * 10) / 10),
-    duplicateBlockCount,
-    samplePairs,
+    duplicateBlockCount: state.duplicateBlockCount,
+    samplePairs: state.samplePairs,
   };
 }
