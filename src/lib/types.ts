@@ -41,11 +41,25 @@ export interface FileComplexity {
   language: SupportedLanguage;
   analysisMode: 'ast' | 'heuristic';
   cyclomaticComplexity: number;
+  cognitiveComplexity?: number;
   maxNestingDepth: number;
   lineCount: number;
   fanIn: number;
   fanOut: number;
   offenderScore: number;
+}
+
+export interface UnusedExportItem {
+  file: string;
+  symbol: string;
+  kind: 'function' | 'variable' | 'class' | 'type' | 'enum';
+  line: number;
+}
+
+export interface UnusedExportReport {
+  totalExports: number;
+  unusedCount: number;
+  unusedExports: UnusedExportItem[];
 }
 
 export interface DuplicateSample {
@@ -165,6 +179,7 @@ export interface AuditReport {
   tier: AuditTier;
   calibrationProfile?: CalibrationProfile;
   commitDiscipline?: CommitDisciplineReport;
+  unusedExports?: UnusedExportReport;
   graph: DependencyGraphResult;
   complexities: FileComplexity[];
   worstFiles: FileComplexity[];
@@ -178,6 +193,7 @@ export interface AuditReport {
 export interface WorstFileSnippet {
   path: string;
   cyclomaticComplexity: number;
+  cognitiveComplexity?: number;
   maxNestingDepth: number;
   lineCount: number;
   offenderScore: number;

@@ -20,9 +20,30 @@ function getAvgComplexity(report: AuditReport): number {
   );
 }
 
+function getAvgCognitive(report: AuditReport): number {
+  if (report.complexities.length === 0) return 0;
+  return (
+    Math.round(
+      (report.complexities.reduce(
+        (s, f) => s + (f.cognitiveComplexity ?? 0),
+        0
+      ) /
+        report.complexities.length) *
+        10
+    ) / 10
+  );
+}
+
 function getCveCount(report: AuditReport): number {
   return (
     report.security.checklist.find((item) => item.id === 'dependency_cves')
+      ?.count ?? 0
+  );
+}
+
+function getCicdCount(report: AuditReport): number {
+  return (
+    report.security.checklist.find((item) => item.id === 'cicd_supply_chain')
       ?.count ?? 0
   );
 }
@@ -51,8 +72,14 @@ export default function CompareView({
 }: CompareViewProps) {
   const leftAvgCx = getAvgComplexity(left);
   const rightAvgCx = getAvgComplexity(right);
+  const leftAvgCog = getAvgCognitive(left);
+  const rightAvgCog = getAvgCognitive(right);
   const leftCves = getCveCount(left);
   const rightCves = getCveCount(right);
+  const leftCicd = getCicdCount(left);
+  const rightCicd = getCicdCount(right);
+  const leftUnused = left.unusedExports?.unusedCount ?? 0;
+  const rightUnused = right.unusedExports?.unusedCount ?? 0;
   const leftSecIssues =
     left.security.criticalCount +
     left.security.highCount +
@@ -88,10 +115,16 @@ export default function CompareView({
       ),
     },
     {
-      label: 'Dependency CVEs (OSV.dev)',
+      label: 'Dependency CVEs (Direct + Lockfile)',
       leftDisplay: String(leftCves),
       rightDisplay: String(rightCves),
       winner: compareLowerBetter(leftCves, rightCves),
+    },
+    {
+      label: 'CI/CD Supply-Chain Findings',
+      leftDisplay: String(leftCicd),
+      rightDisplay: String(rightCicd),
+      winner: compareLowerBetter(leftCicd, rightCicd),
     },
     {
       label: 'Circular Imports',
@@ -103,12 +136,12 @@ export default function CompareView({
       ),
     },
     {
-      label: 'Orphan / Dead Files',
-      leftDisplay: String(left.graph.orphans.length),
-      rightDisplay: String(right.graph.orphans.length),
+      label: 'Orphans / Unused Exports',
+      leftDisplay: `${left.graph.orphans.length} / ${leftUnused}`,
+      rightDisplay: `${right.graph.orphans.length} / ${rightUnused}`,
       winner: compareLowerBetter(
-        left.graph.orphans.length,
-        right.graph.orphans.length
+        left.graph.orphans.length + leftUnused,
+        right.graph.orphans.length + rightUnused
       ),
     },
     {
@@ -121,10 +154,13 @@ export default function CompareView({
       ),
     },
     {
-      label: 'Avg Cyclomatic Complexity',
-      leftDisplay: String(leftAvgCx),
-      rightDisplay: String(rightAvgCx),
-      winner: compareLowerBetter(leftAvgCx, rightAvgCx),
+      label: 'Avg Cyclomatic / Cognitive',
+      leftDisplay: `${leftAvgCx} / ${leftAvgCog}`,
+      rightDisplay: `${rightAvgCx} / ${rightAvgCog}`,
+      winner: compareLowerBetter(
+        leftAvgCx + leftAvgCog,
+        rightAvgCx + rightAvgCog
+      ),
     },
     {
       label: 'Commit Intelligence',
@@ -145,24 +181,10 @@ export default function CompareView({
         right.hygiene.testFileCount
       ),
     },
-    {
-      label: 'README Depth',
-      leftDisplay: left.hygiene.hasReadme
-        ? `${left.hygiene.readmeWordCount} words`
-        : 'Missing',
-      rightDisplay: right.hygiene.hasReadme
-        ? `${right.hygiene.readmeWordCount} words`
-        : 'Missing',
-      winner: compareHigherBetter(
-        left.hygiene.readmeWordCount,
-        right.hygiene.readmeWordCount
-      ),
-    },
   ];
 
   return (
     <div className="space-y-4">
-      {/* Winner Banner */}
       <section
         className="flex flex-wrap items-center justify-between gap-3 rounded-md border px-4 py-3"
         style={{
@@ -219,7 +241,6 @@ export default function CompareView({
         </div>
       </section>
 
-      {/* Head-to-Head Table */}
       <section className="overflow-hidden rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">

@@ -10,6 +10,7 @@ import {
   GitCommitHorizontal,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   TriangleAlert,
   Users,
   X,
@@ -143,6 +144,7 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
     worstFiles,
     commitDiscipline,
     calibrationProfile,
+    unusedExports,
   } = report;
   const tierStyle = TIER_STYLES[report.tier];
 
@@ -150,6 +152,18 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
     complexities.length > 0
       ? Math.round(
           (complexities.reduce((sum, f) => sum + f.cyclomaticComplexity, 0) /
+            complexities.length) *
+            10
+        ) / 10
+      : 0;
+
+  const avgCognitive =
+    complexities.length > 0
+      ? Math.round(
+          (complexities.reduce(
+            (sum, f) => sum + (f.cognitiveComplexity ?? 0),
+            0
+          ) /
             complexities.length) *
             10
         ) / 10
@@ -181,6 +195,8 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
 
   const hasCycles = graph.cycles.length > 0;
   const hasDuplicates = duplicates.samplePairs.length > 0;
+  const hasUnusedExports =
+    Boolean(unusedExports) && (unusedExports?.unusedCount ?? 0) > 0;
 
   return (
     <div className="space-y-4">
@@ -284,12 +300,13 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
             </div>
 
             <div className="px-4 py-4">
-              <p className="text-xs text-[var(--fg-muted)]">Orphan Files</p>
+              <p className="text-xs text-[var(--fg-muted)]">Dead Code</p>
               <p
                 className="mt-1 font-mono text-2xl font-semibold"
                 style={{
                   color:
-                    graph.orphans.length > 0
+                    graph.orphans.length > 0 ||
+                    (unusedExports?.unusedCount ?? 0) > 0
                       ? 'var(--attention-fg)'
                       : 'var(--success-fg)',
                 }}
@@ -297,7 +314,7 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
                 {graph.orphans.length}
               </p>
               <p className="mt-0.5 font-mono text-[11px] text-[var(--fg-subtle)]">
-                Entry-point BFS
+                orphans &middot; {unusedExports?.unusedCount ?? 0} unused exports
               </p>
             </div>
 
@@ -322,22 +339,27 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
             </div>
 
             <div className="px-4 py-4">
-              <p className="text-xs text-[var(--fg-muted)]">Avg Complexity</p>
+              <p className="text-xs text-[var(--fg-muted)]">
+                Avg Cyclo / Cognitive
+              </p>
               <p
                 className="mt-1 font-mono text-2xl font-semibold"
                 style={{
                   color:
-                    avgComplexity > 15
+                    avgComplexity > 15 || avgCognitive > 20
                       ? 'var(--danger-fg)'
-                      : avgComplexity > 10
+                      : avgComplexity > 10 || avgCognitive > 12
                         ? 'var(--attention-fg)'
                         : 'var(--fg-default)',
                 }}
               >
-                {avgComplexity}
+                {avgComplexity}{' '}
+                <span className="text-base font-normal text-[var(--fg-muted)]">
+                  / {avgCognitive}
+                </span>
               </p>
               <p className="mt-0.5 font-mono text-[11px] text-[var(--fg-subtle)]">
-                AST / heuristics
+                TS + WASM AST
               </p>
             </div>
           </div>
@@ -491,7 +513,8 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
                     </span>
                   </div>
                   <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-[var(--fg-muted)]">
-                    <span>complexity: {file.cyclomaticComplexity}</span>
+                    <span>cyclo: {file.cyclomaticComplexity}</span>
+                    <span>cog: {file.cognitiveComplexity ?? 0}</span>
                     <span>depth: {file.maxNestingDepth}</span>
                     <span>lines: {file.lineCount}</span>
                     <span>
@@ -504,6 +527,47 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
           )}
         </section>
       </div>
+
+      {/* Symbol-Level Unused Exports Box */}
+      {hasUnusedExports && unusedExports && (
+        <section className="overflow-hidden rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-2.5">
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--fg-default)]">
+              <Trash2
+                className="h-4 w-4"
+                style={{ color: 'var(--attention-fg)' }}
+              />
+              Unused Exported Symbols
+            </h3>
+            <span className="rounded-full border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg-muted)]">
+              {unusedExports.unusedCount} of {unusedExports.totalExports} exports
+            </span>
+          </div>
+          <ul className="grid grid-cols-1 gap-2 p-4 text-xs sm:grid-cols-2 lg:grid-cols-3">
+            {unusedExports.unusedExports.slice(0, 12).map((item) => (
+              <li
+                key={`${item.file}:${item.symbol}:${item.line}`}
+                className="min-w-0 rounded-md border border-[var(--border-muted)] bg-[var(--bg-subtle)] px-2.5 py-2 font-mono text-[11px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="truncate font-semibold"
+                    style={{ color: 'var(--attention-fg)' }}
+                  >
+                    {item.symbol}
+                  </span>
+                  <span className="shrink-0 rounded border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--fg-muted)]">
+                    {item.kind}
+                  </span>
+                </div>
+                <p className="mt-1 truncate text-[10px] text-[var(--fg-muted)]">
+                  {item.file}:{item.line}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {/* Circular Chains & Duplicate Samples */}
       {(hasCycles || hasDuplicates) && (
@@ -549,7 +613,9 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
                         className="inline-flex items-center gap-1"
                       >
                         {nodeIdx > 0 && (
-                          <span style={{ color: 'var(--danger-fg)' }}>&rarr;</span>
+                          <span style={{ color: 'var(--danger-fg)' }}>
+                            &rarr;
+                          </span>
                         )}
                         <span className="[overflow-wrap:anywhere]">{node}</span>
                       </span>

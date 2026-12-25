@@ -8,6 +8,7 @@ import {
 import { getSharedAuditCache } from './dsa/lruCache';
 import { analyzeDependencyGraph } from './dsa/directedGraph';
 import { analyzeFilesComplexityAsync } from './dsa/astComplexity';
+import { analyzeUnusedExports } from './dsa/unusedExports';
 import { getTopWorstFiles } from './dsa/maxHeap';
 import { detectDuplicateCode } from './dsa/duplicateHasher';
 import { analyzeRepoSecurity } from './dsa/securityScanner';
@@ -66,6 +67,7 @@ export async function runRepoAudit(options: {
 
     const graph = analyzeDependencyGraph(contents.files);
     const complexities = await analyzeFilesComplexityAsync(contents.files, graph);
+    const unusedExports = analyzeUnusedExports(contents.files);
     const worstFiles = getTopWorstFiles(complexities, WORST_FILES_LIMIT);
     const duplicates = detectDuplicateCode(contents.files, 5);
     const commitDiscipline = analyzeCommitHistory(head.commits);
@@ -108,6 +110,7 @@ export async function runRepoAudit(options: {
       hygiene,
       security,
       commitDiscipline,
+      unusedExports,
     });
 
     let aiVerdict = null;
@@ -127,6 +130,7 @@ export async function runRepoAudit(options: {
         return {
           path: wf.path,
           cyclomaticComplexity: wf.cyclomaticComplexity,
+          cognitiveComplexity: wf.cognitiveComplexity,
           maxNestingDepth: wf.maxNestingDepth,
           lineCount: wf.lineCount,
           offenderScore: wf.offenderScore,
@@ -170,6 +174,7 @@ export async function runRepoAudit(options: {
       tier,
       calibrationProfile,
       commitDiscipline,
+      unusedExports,
       graph,
       complexities,
       worstFiles,

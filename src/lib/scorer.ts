@@ -7,6 +7,7 @@ import type {
   FileComplexity,
   HygieneFlags,
   SecurityReport,
+  UnusedExportReport,
 } from './types';
 
 export interface ScoreInput {
@@ -16,6 +17,7 @@ export interface ScoreInput {
   hygiene: HygieneFlags;
   security?: SecurityReport;
   commitDiscipline?: CommitDisciplineReport;
+  unusedExports?: UnusedExportReport;
 }
 
 export interface ScoreResult {
@@ -33,11 +35,19 @@ export function getTierForScore(score: number): AuditTier {
 
 /**
  * Deterministic 0-100 engineering & security rubric with adaptive
- * solo vs. team calibration, commit-discipline scoring, and hard security gates.
+ * solo vs. team calibration, cognitive complexity, unused exports,
+ * commit discipline, and hard security gates.
  */
 export function calculateAuditScore(input: ScoreInput): ScoreResult {
-  const { graph, complexities, duplicates, hygiene, security, commitDiscipline } =
-    input;
+  const {
+    graph,
+    complexities,
+    duplicates,
+    hygiene,
+    security,
+    commitDiscipline,
+    unusedExports,
+  } = input;
 
   const calibrationProfile: CalibrationProfile =
     commitDiscipline && !commitDiscipline.isSoloProject ? 'team' : 'solo';
@@ -58,7 +68,15 @@ export function calculateAuditScore(input: ScoreInput): ScoreResult {
     score -= Math.min(orphanCap, Math.round(orphanRatio * orphanMultiplier));
   }
 
-  // 3) Cyclomatic complexity & deep nesting (capped at -12 and -10)
+  // 2b) Symbol-level unused exports dead code (capped at -6)
+  if (unusedExports && unusedExports.totalExports >= 5 && unusedExports.unusedCount > 0) {
+    const unusedRatio = unusedExports.unusedCount / unusedExports.totalExports;
+    if (unusedRatio >= 0.25) {
+      score -= Math.min(6, Math.round((unusedRatio - 0.15) * 12));
+    }
+  }
+
+  // 3) Cyclomatic complexity, cognitive complexity & deep nesting
   if (complexities.length > 0) {
     const avgComplexity =
       complexities.reduce((sum, f) => sum + f.cyclomaticComplexity, 0) /
@@ -66,6 +84,14 @@ export function calculateAuditScore(input: ScoreInput): ScoreResult {
 
     if (avgComplexity > 10) {
       score -= Math.min(12, Math.round((avgComplexity - 10) * 1.2));
+    }
+
+    const worstCognitive = complexities.reduce(
+      (max, f) => Math.max(max, f.cognitiveComplexity ?? 0),
+      0
+    );
+    if (worstCognitive > 25) {
+      score -= Math.min(8, Math.round((worstCognitive - 25) * 0.25));
     }
 
     const worstNesting = complexities.reduce(
@@ -80,7 +106,7 @@ export function calculateAuditScore(input: ScoreInput): ScoreResult {
   // 4) Duplicate copy-pasted code (capped at -15)
   score -= Math.min(15, Math.round(duplicates.duplicationPercent * 0.5));
 
-  // 5) Security & Exposure Gate (including OSV.dev CVEs)
+  // 5) Security & Supply-Chain Gate (SAST + OSV.dev CVEs + CI/CD)
   if (security) {
     score -= Math.min(35, security.criticalCount * 20);
     score -= Math.min(18, security.highCount * 8);
