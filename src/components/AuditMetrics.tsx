@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   TriangleAlert,
+  Users,
   X,
   Zap,
 } from 'lucide-react';
@@ -134,7 +135,15 @@ function CheckStatusIcon({ status }: { status: 'pass' | 'warn' | 'fail' }) {
 }
 
 export default function AuditMetrics({ report }: AuditMetricsProps) {
-  const { hygiene, duplicates, graph, complexities, worstFiles } = report;
+  const {
+    hygiene,
+    duplicates,
+    graph,
+    complexities,
+    worstFiles,
+    commitDiscipline,
+    calibrationProfile,
+  } = report;
   const tierStyle = TIER_STYLES[report.tier];
 
   const avgComplexity =
@@ -155,9 +164,13 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
       ? 'warn'
       : 'pass';
   const testStatus: 'pass' | 'fail' = hygiene.hasTests ? 'pass' : 'fail';
-  const commitStatus: 'pass' | 'fail' = hygiene.isSingleCommitDump
-    ? 'fail'
-    : 'pass';
+  const commitStatus: 'pass' | 'warn' | 'fail' =
+    hygiene.isSingleCommitDump || commitDiscipline?.isSingleCommitDump
+      ? 'fail'
+      : commitDiscipline?.isBurstUpload ||
+          (commitDiscipline && commitDiscipline.meaningfulMessagePercent < 50)
+        ? 'warn'
+        : 'pass';
 
   const passedChecks = [
     secretStatus,
@@ -195,6 +208,14 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
             >
               {report.tier}
             </span>
+            {calibrationProfile && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg-muted)]">
+                <Users className="h-3 w-3" />
+                {calibrationProfile === 'team'
+                  ? `Team (${commitDiscipline?.uniqueAuthors ?? 2}+)`
+                  : 'Solo calibrated'}
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
@@ -325,7 +346,7 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
 
       {/* Checks & Top Offender Files Grid */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {/* Repo Hygiene Checks Box (GitHub PR Checks style) */}
+        {/* Repo Hygiene & Commit Discipline Box */}
         <section className="overflow-hidden rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]">
           <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-2.5">
             <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--fg-default)]">
@@ -400,14 +421,21 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
                 <GitBranch className="mt-0.5 h-4 w-4 shrink-0 text-[var(--fg-muted)]" />
                 <div>
                   <p className="font-semibold text-[var(--fg-default)]">
-                    Commit History
+                    Commit Intelligence
+                    {commitDiscipline && (
+                      <span className="ml-2 font-mono text-[11px] font-normal text-[var(--fg-muted)]">
+                        ({commitDiscipline.disciplineScore}/100)
+                      </span>
+                    )}
                   </p>
                   <p className="mt-0.5 text-[var(--fg-muted)]">
-                    {hygiene.totalCommits >= 30
-                      ? '30+ recent commits sampled'
-                      : `${hygiene.totalCommits} commit${
-                          hygiene.totalCommits === 1 ? '' : 's'
-                        }${hygiene.isSingleCommitDump ? ' (single-commit dump)' : ''}`}
+                    {commitDiscipline
+                      ? commitDiscipline.flags.join(' · ')
+                      : hygiene.totalCommits >= 30
+                        ? '30+ recent commits sampled'
+                        : `${hygiene.totalCommits} commit${
+                            hygiene.totalCommits === 1 ? '' : 's'
+                          }${hygiene.isSingleCommitDump ? ' (single-commit dump)' : ''}`}
                   </p>
                 </div>
               </div>
@@ -448,7 +476,7 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
                         {file.path}
                       </p>
                       <span className="mt-1 inline-block rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--fg-muted)]">
-                        {file.language} · {file.analysisMode}
+                        {file.language} &middot; {file.analysisMode}
                       </span>
                     </div>
                     <span
@@ -477,7 +505,7 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
         </section>
       </div>
 
-      {/* Circular Chains & Duplicate Samples (rendered only when findings exist) */}
+      {/* Circular Chains & Duplicate Samples */}
       {(hasCycles || hasDuplicates) && (
         <div
           className={`grid grid-cols-1 gap-4 ${
@@ -521,7 +549,7 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
                         className="inline-flex items-center gap-1"
                       >
                         {nodeIdx > 0 && (
-                          <span style={{ color: 'var(--danger-fg)' }}>→</span>
+                          <span style={{ color: 'var(--danger-fg)' }}>&rarr;</span>
                         )}
                         <span className="[overflow-wrap:anywhere]">{node}</span>
                       </span>
@@ -566,7 +594,7 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
                           :{pair.startLineA}
                         </span>
                       </span>
-                      <span className="text-[var(--fg-subtle)]">↔</span>
+                      <span className="text-[var(--fg-subtle)]">&harr;</span>
                       <span className="min-w-0 [overflow-wrap:anywhere]">
                         {pair.fileB}
                         <span

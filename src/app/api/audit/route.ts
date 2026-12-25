@@ -17,6 +17,7 @@ import { getTopWorstFiles } from '@/lib/dsa/maxHeap';
 import { detectDuplicateCode } from '@/lib/dsa/duplicateHasher';
 import { analyzeRepoSecurity } from '@/lib/dsa/securityScanner';
 import { scanDependenciesWithOSV } from '@/lib/osvScanner';
+import { analyzeCommitHistory } from '@/lib/commitAnalyzer';
 import { analyzeRepoHygiene } from '@/lib/hygiene';
 import { calculateAuditScore } from '@/lib/scorer';
 import { generateAIVerdict } from '@/lib/ai';
@@ -110,7 +111,7 @@ export async function POST(request: Request) {
   const includeAI = body.includeAI !== false;
 
   try {
-    // 1) Parse URL & fetch latest commit SHA (2 lightweight GitHub API calls)
+    // 1) Parse URL & fetch latest commit SHA + commit history (2 GitHub API calls)
     const { owner, repo } = parseGitHubUrl(body.repoUrl);
     const head = await fetchRepoHead(owner, repo);
     const repoLabel = `${head.owner}/${head.repo}`;
@@ -140,11 +141,12 @@ export async function POST(request: Request) {
       );
     }
 
-    // 4) Run all static DSA + DevSecOps + OSV.dev CVE engines
+    // 4) Run static DSA + DevSecOps + OSV.dev CVE + Commit Intelligence engines
     const graph = analyzeDependencyGraph(contents.files);
     const complexities = analyzeFilesComplexity(contents.files, graph);
     const worstFiles = getTopWorstFiles(complexities, WORST_FILES_LIMIT);
     const duplicates = detectDuplicateCode(contents.files, 5);
+    const commitDiscipline = analyzeCommitHistory(head.commits);
     const hygiene = analyzeRepoHygiene({
       allRepoPaths: contents.allRepoPaths,
       files: contents.files,
@@ -173,13 +175,14 @@ export async function POST(request: Request) {
     hygiene.leakedSecretPaths = Array.from(exposedPaths);
     hygiene.hasLeakedSecrets = hygiene.leakedSecretPaths.length > 0;
 
-    // 5) Compute deterministic 0-100 score & tier (with security hard cap)
-    const { score, tier } = calculateAuditScore({
+    // 5) Compute deterministic 0-100 score & adaptive solo/team tier
+    const { score, tier, calibrationProfile } = calculateAuditScore({
       graph,
       complexities,
       duplicates,
       hygiene,
       security,
+      commitDiscipline,
     });
 
     // 6) Optional cloud AI verdict (Groq primary -> Gemini fallback)
@@ -211,6 +214,8 @@ export async function POST(request: Request) {
         repo: repoLabel,
         score,
         tier,
+        calibrationProfile,
+        commitDiscipline,
         cycles: graph.cycles,
         orphanCount: graph.orphans.length,
         duplicationPercent: duplicates.duplicationPercent,
@@ -239,6 +244,8 @@ export async function POST(request: Request) {
       cacheStatus: 'MISS',
       score,
       tier,
+      calibrationProfile,
+      commitDiscipline,
       graph,
       complexities,
       worstFiles,

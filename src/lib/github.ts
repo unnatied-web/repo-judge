@@ -1,4 +1,4 @@
-import type { SourceFile, SupportedLanguage } from './types';
+import type { CommitSummary, SourceFile, SupportedLanguage } from './types';
 import type { ManifestEcosystem, ManifestFile } from './osvScanner';
 
 export class GitHubError extends Error {
@@ -17,6 +17,7 @@ export interface RepoHeadInfo {
   defaultBranch: string;
   latestCommitSha: string;
   totalCommits: number;
+  commits: CommitSummary[];
 }
 
 export interface RepoContentsResult {
@@ -31,6 +32,21 @@ interface GitHubTreeItem {
   path: string;
   type: 'blob' | 'tree' | 'commit';
   size?: number;
+}
+
+interface GitHubCommitApiItem {
+  sha: string;
+  commit?: {
+    message?: string;
+    author?: {
+      name?: string;
+      email?: string;
+      date?: string;
+    };
+  };
+  author?: {
+    login?: string;
+  } | null;
 }
 
 const IGNORED_PATH_SEGMENTS = new Set([
@@ -162,7 +178,6 @@ function scoreFilePriority(filePath: string): number {
     priority += 20;
   }
   if (/\.(test|spec)\./i.test(filePath)) priority -= 15;
-  // Slightly prefer shallower, core files over deeply nested ones
   const depth = filePath.split('/').length;
   priority -= depth;
   return priority;
@@ -201,7 +216,7 @@ async function fetchGitHubJson<T>(url: string): Promise<T> {
 }
 
 /**
- * Fetches default branch, latest commit SHA, and recent commit count (2 API calls).
+ * Fetches default branch, latest commit SHA, and up to 30 recent commits (2 API calls).
  */
 export async function fetchRepoHead(
   owner: string,
@@ -214,15 +229,26 @@ export async function fetchRepoHead(
 
   const defaultBranch = repoMeta.default_branch || 'main';
 
-  const commits = await fetchGitHubJson<Array<{ sha: string }>>(
+  const rawCommits = await fetchGitHubJson<GitHubCommitApiItem[]>(
     `https://api.github.com/repos/${owner}/${repo}/commits?sha=${encodeURIComponent(
       defaultBranch
     )}&per_page=30`
   );
 
-  if (!Array.isArray(commits) || commits.length === 0) {
+  if (!Array.isArray(rawCommits) || rawCommits.length === 0) {
     throw new GitHubError('This repository has no commits to analyze.', 400);
   }
+
+  const commits: CommitSummary[] = rawCommits.map((item) => ({
+    sha: item.sha,
+    message: item.commit?.message ?? '',
+    author:
+      item.author?.login ||
+      item.commit?.author?.name ||
+      item.commit?.author?.email ||
+      'unknown',
+    date: item.commit?.author?.date ?? '',
+  }));
 
   return {
     owner,
@@ -230,6 +256,7 @@ export async function fetchRepoHead(
     defaultBranch,
     latestCommitSha: commits[0].sha,
     totalCommits: commits.length,
+    commits,
   };
 }
 
@@ -276,12 +303,10 @@ export async function fetchRepoContents(
   const blobs = (treeData.tree ?? []).filter((item) => item.type === 'blob');
   const allRepoPaths = blobs.map((item) => item.path);
 
-  // Locate root README if present
   const readmeItem = blobs.find((item) =>
     /^readme(\.md|\.txt)?$/i.test(item.path)
   );
 
-  // Locate up to 4 dependency manifests (root first)
   const manifestItems = blobs
     .filter(
       (item) =>
@@ -292,7 +317,6 @@ export async function fetchRepoContents(
     .sort((a, b) => a.path.split('/').length - b.path.split('/').length)
     .slice(0, 4);
 
-  // Filter eligible source files
   const eligibleSources = blobs.filter((item) => {
     if (isIgnoredPath(item.path)) return false;
     if ((item.size ?? 0) > MAX_SINGLE_FILE_BYTES) return false;
@@ -301,12 +325,10 @@ export async function fetchRepoContents(
 
   const totalSourceFiles = eligibleSources.length;
 
-  // Prioritize core source files and cap at maxFiles
   const selectedItems = [...eligibleSources]
     .sort((a, b) => scoreFilePriority(b.path) - scoreFilePriority(a.path))
     .slice(0, maxFiles);
 
-  // Fetch README + manifests + selected source files in parallel
   const readmePromise = readmeItem
     ? fetchRawText(head.owner, head.repo, head.latestCommitSha, readmeItem.path)
     : Promise.resolve(null);

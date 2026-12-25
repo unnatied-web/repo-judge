@@ -73,6 +73,28 @@ export interface HygieneFlags {
   isSingleCommitDump: boolean;
 }
 
+export interface CommitSummary {
+  sha: string;
+  message: string;
+  author: string;
+  date: string;
+}
+
+export interface CommitDisciplineReport {
+  sampledCommits: number;
+  uniqueAuthors: number;
+  isSoloProject: boolean;
+  isSingleCommitDump: boolean;
+  isBurstUpload: boolean;
+  spanDays: number;
+  conventionalCommitPercent: number;
+  meaningfulMessagePercent: number;
+  disciplineScore: number;
+  flags: string[];
+}
+
+export type CalibrationProfile = 'solo' | 'team';
+
 export type SecuritySeverity = 'critical' | 'high' | 'medium';
 
 export type SecurityCategory =
@@ -140,6 +162,8 @@ export interface AuditReport {
   cacheStatus: 'HIT' | 'MISS';
   score: number;
   tier: AuditTier;
+  calibrationProfile?: CalibrationProfile;
+  commitDiscipline?: CommitDisciplineReport;
   graph: DependencyGraphResult;
   complexities: FileComplexity[];
   worstFiles: FileComplexity[];
@@ -176,6 +200,8 @@ export interface AIVerdictInput {
   repo: string;
   score: number;
   tier: AuditTier;
+  calibrationProfile?: CalibrationProfile;
+  commitDiscipline?: CommitDisciplineReport;
   cycles: string[][];
   orphanCount: number;
   duplicationPercent: number;

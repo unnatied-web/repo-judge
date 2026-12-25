@@ -1,5 +1,7 @@
 import type {
   AuditTier,
+  CalibrationProfile,
+  CommitDisciplineReport,
   DependencyGraphResult,
   DuplicateReport,
   FileComplexity,
@@ -13,11 +15,13 @@ export interface ScoreInput {
   duplicates: DuplicateReport;
   hygiene: HygieneFlags;
   security?: SecurityReport;
+  commitDiscipline?: CommitDisciplineReport;
 }
 
 export interface ScoreResult {
   score: number;
   tier: AuditTier;
+  calibrationProfile: CalibrationProfile;
 }
 
 export function getTierForScore(score: number): AuditTier {
@@ -28,22 +32,30 @@ export function getTierForScore(score: number): AuditTier {
 }
 
 /**
- * Deterministic 0-100 engineering & security rubric.
- * Starts at 100, applies capped penalties, and enforces hard score caps
- * when critical secrets or exploitable vulnerabilities are exposed.
+ * Deterministic 0-100 engineering & security rubric with adaptive
+ * solo vs. team calibration, commit-discipline scoring, and hard security gates.
  */
 export function calculateAuditScore(input: ScoreInput): ScoreResult {
-  const { graph, complexities, duplicates, hygiene, security } = input;
+  const { graph, complexities, duplicates, hygiene, security, commitDiscipline } =
+    input;
+
+  const calibrationProfile: CalibrationProfile =
+    commitDiscipline && !commitDiscipline.isSoloProject ? 'team' : 'solo';
+  const isSmallSoloRepo =
+    calibrationProfile === 'solo' && graph.nodes.length <= 12;
+
   let score = 100;
 
   // 1) Circular dependencies (-8 each, capped at -24)
   score -= Math.min(24, graph.cycles.length * 8);
 
-  // 2) Orphan / dead files ratio (capped at -10)
+  // 2) Orphan / dead files ratio (gentler cap for small solo repos)
   const totalNodes = graph.nodes.length;
   if (totalNodes > 0 && graph.orphans.length > 0) {
     const orphanRatio = graph.orphans.length / totalNodes;
-    score -= Math.min(10, Math.round(orphanRatio * 20));
+    const orphanCap = isSmallSoloRepo ? 7 : 10;
+    const orphanMultiplier = isSmallSoloRepo ? 14 : 20;
+    score -= Math.min(orphanCap, Math.round(orphanRatio * orphanMultiplier));
   }
 
   // 3) Cyclomatic complexity & deep nesting (capped at -12 and -10)
@@ -68,7 +80,7 @@ export function calculateAuditScore(input: ScoreInput): ScoreResult {
   // 4) Duplicate copy-pasted code (capped at -15)
   score -= Math.min(15, Math.round(duplicates.duplicationPercent * 0.5));
 
-  // 5) Security & Exposure Gate (replaces duplicate secret penalty when present)
+  // 5) Security & Exposure Gate (including OSV.dev CVEs)
   if (security) {
     score -= Math.min(35, security.criticalCount * 20);
     score -= Math.min(18, security.highCount * 8);
@@ -77,18 +89,33 @@ export function calculateAuditScore(input: ScoreInput): ScoreResult {
     score -= 25;
   }
 
-  // 6) Repo hygiene red flags
+  // 6) Adaptive Repo Hygiene & Commit Discipline
+  const readmeMinWords = isSmallSoloRepo ? 120 : 200;
   if (!hygiene.hasReadme) {
     score -= 10;
-  } else if (hygiene.readmeWordCount < 200) {
-    score -= 5;
+  } else if (hygiene.readmeWordCount < readmeMinWords) {
+    score -= calibrationProfile === 'team' ? 6 : 4;
   }
 
   if (!hygiene.hasTests) {
-    score -= 8;
+    score -= calibrationProfile === 'team' ? 10 : isSmallSoloRepo ? 6 : 8;
   }
 
-  if (hygiene.isSingleCommitDump) {
+  if (commitDiscipline) {
+    if (commitDiscipline.isSingleCommitDump) {
+      score -= 10;
+    } else if (commitDiscipline.isBurstUpload) {
+      score -= 7;
+    }
+
+    if (
+      !commitDiscipline.isSingleCommitDump &&
+      commitDiscipline.sampledCommits >= 4 &&
+      commitDiscipline.meaningfulMessagePercent < 50
+    ) {
+      score -= calibrationProfile === 'team' ? 6 : 4;
+    }
+  } else if (hygiene.isSingleCommitDump) {
     score -= 8;
   }
 
@@ -113,5 +140,6 @@ export function calculateAuditScore(input: ScoreInput): ScoreResult {
   return {
     score: finalScore,
     tier: getTierForScore(finalScore),
+    calibrationProfile,
   };
 }
