@@ -12,6 +12,7 @@ import { getTopWorstFiles } from './dsa/maxHeap';
 import { detectDuplicateCode } from './dsa/duplicateHasher';
 import { analyzeRepoSecurity } from './dsa/securityScanner';
 import { scanDependenciesWithOSV } from './osvScanner';
+import { scanGitHubWorkflows } from './cicdScanner';
 import { analyzeCommitHistory } from './commitAnalyzer';
 import { analyzeRepoHygiene } from './hygiene';
 import { calculateAuditScore } from './scorer';
@@ -74,11 +75,16 @@ export async function runRepoAudit(options: {
       readmeContent: contents.readmeContent,
       totalCommits: head.totalCommits,
     });
-    const cveFindings = await scanDependenciesWithOSV(contents.manifests);
+
+    const [cveFindings, cicdFindings] = await Promise.all([
+      scanDependenciesWithOSV(contents.manifests),
+      Promise.resolve(scanGitHubWorkflows(contents.workflows)),
+    ]);
+
     const security = analyzeRepoSecurity({
       allRepoPaths: contents.allRepoPaths,
       files: contents.files,
-      extraFindings: cveFindings,
+      extraFindings: [...cveFindings, ...cicdFindings],
     });
 
     const exposedPaths = new Set(hygiene.leakedSecretPaths);

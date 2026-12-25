@@ -16,7 +16,7 @@ export interface SecurityScanInput {
 
 type AddFindingFn = (finding: SecurityFinding) => void;
 
-const MAX_FINDINGS = 30;
+const MAX_FINDINGS = 35;
 
 const SAFE_ENV_TEMPLATE_REGEX = /\.(example|sample|template|dist)$/i;
 const COMMITTED_ENV_REGEX = /(^|\/)\.env(\.[^/]+)?$/i;
@@ -273,9 +273,15 @@ const CHECKLIST_META: Array<{
   },
   {
     id: 'dependency_cves',
-    label: 'Dependency CVEs (OSV.dev)',
+    label: 'Direct & Transitive CVEs (OSV.dev)',
     description:
-      'Queries OSV.dev for known vulnerabilities in package.json, requirements.txt, and pom.xml.',
+      'Queries OSV.dev across manifests and lockfiles (package-lock, pnpm-lock, poetry.lock, pom.xml).',
+  },
+  {
+    id: 'cicd_supply_chain',
+    label: 'CI/CD Supply-Chain Hardening',
+    description:
+      'Audits .github/workflows for Pwn Requests, script injection, write-all tokens, and unpinned Actions.',
   },
 ];
 
@@ -483,11 +489,6 @@ function buildChecklist(findings: SecurityFinding[]): SecurityChecklistItem[] {
   });
 }
 
-/**
- * Deterministic Stage 4 DevSecOps scanner:
- * traces sensitive documents, hardcoded/high-entropy secrets, client bundle leaks,
- * injection/XSS sinks, open zones, and OSV.dev dependency CVEs before deployment.
- */
 export function analyzeRepoSecurity(input: SecurityScanInput): SecurityReport {
   const { allRepoPaths, files, extraFindings = [] } = input;
   const findings: SecurityFinding[] = [];

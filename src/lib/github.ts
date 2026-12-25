@@ -1,5 +1,10 @@
 import type { CommitSummary, SourceFile, SupportedLanguage } from './types';
-import type { ManifestEcosystem, ManifestFile } from './osvScanner';
+import type {
+  ManifestEcosystem,
+  ManifestFile,
+  ManifestKind,
+} from './osvScanner';
+import type { WorkflowFile } from './cicdScanner';
 
 export class GitHubError extends Error {
   status: number;
@@ -26,6 +31,7 @@ export interface RepoContentsResult {
   totalSourceFiles: number;
   readmeContent: string | null;
   manifests: ManifestFile[];
+  workflows: WorkflowFile[];
 }
 
 interface GitHubTreeItem {
@@ -73,7 +79,10 @@ const IGNORED_FILE_PATTERNS: RegExp[] = [
   /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb)$/i,
 ];
 
-const MAX_SINGLE_FILE_BYTES = 200_000; // Skip huge generated bundles (>200 KB)
+const WORKFLOW_FILE_REGEX = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
+
+const MAX_SINGLE_FILE_BYTES = 200_000;
+const MAX_LOCKFILE_BYTES = 2_000_000; // Allow up to 2 MB lockfiles for transitive CVE scans
 
 function getGitHubHeaders(): HeadersInit {
   const headers: Record<string, string> = {
@@ -89,13 +98,6 @@ function getGitHubHeaders(): HeadersInit {
   return headers;
 }
 
-/**
- * Parses URLs like:
- * - https://github.com/owner/repo
- * - https://github.com/owner/repo.git
- * - https://github.com/owner/repo/tree/main
- * - owner/repo
- */
 export function parseGitHubUrl(rawInput: string): {
   owner: string;
   repo: string;
@@ -155,19 +157,34 @@ function detectLanguage(filePath: string): SupportedLanguage | null {
   return null;
 }
 
-function detectManifestEcosystem(filePath: string): ManifestEcosystem | null {
+function detectManifestInfo(
+  filePath: string
+): { ecosystem: ManifestEcosystem; kind: ManifestKind; isLockfile: boolean } | null {
   const fileName = filePath.split('/').pop()?.toLowerCase() ?? '';
-  if (fileName === 'package.json') return 'npm';
-  if (fileName === 'requirements.txt') return 'PyPI';
-  if (fileName === 'pom.xml') return 'Maven';
-  return null;
+  switch (fileName) {
+    case 'package.json':
+      return { ecosystem: 'npm', kind: 'package.json', isLockfile: false };
+    case 'package-lock.json':
+      return { ecosystem: 'npm', kind: 'package-lock.json', isLockfile: true };
+    case 'pnpm-lock.yaml':
+      return { ecosystem: 'npm', kind: 'pnpm-lock.yaml', isLockfile: true };
+    case 'requirements.txt':
+      return { ecosystem: 'PyPI', kind: 'requirements.txt', isLockfile: false };
+    case 'poetry.lock':
+      return { ecosystem: 'PyPI', kind: 'poetry.lock', isLockfile: true };
+    case 'pom.xml':
+      return { ecosystem: 'Maven', kind: 'pom.xml', isLockfile: false };
+    default:
+      return null;
+  }
 }
 
-function isIgnoredPath(filePath: string): boolean {
-  const parts = filePath.split('/');
-  if (parts.some((part) => IGNORED_PATH_SEGMENTS.has(part))) {
-    return true;
-  }
+function hasIgnoredSegment(filePath: string): boolean {
+  return filePath.split('/').some((part) => IGNORED_PATH_SEGMENTS.has(part));
+}
+
+function isIgnoredSourcePath(filePath: string): boolean {
+  if (hasIgnoredSegment(filePath)) return true;
   return IGNORED_FILE_PATTERNS.some((pattern) => pattern.test(filePath));
 }
 
@@ -215,9 +232,6 @@ async function fetchGitHubJson<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-/**
- * Fetches default branch, latest commit SHA, and up to 30 recent commits (2 API calls).
- */
 export async function fetchRepoHead(
   owner: string,
   repo: string
@@ -285,10 +299,6 @@ async function fetchRawText(
   }
 }
 
-/**
- * Fetches the recursive file tree (1 API call) + batched raw text for up to `maxFiles`
- * core source files, dependency manifests, and the root README.
- */
 export async function fetchRepoContents(
   head: RepoHeadInfo,
   maxFiles = 35
@@ -307,18 +317,31 @@ export async function fetchRepoContents(
     /^readme(\.md|\.txt)?$/i.test(item.path)
   );
 
+  // Locate up to 6 manifests + transitive lockfiles (root-first)
   const manifestItems = blobs
+    .filter((item) => {
+      if (hasIgnoredSegment(item.path)) return false;
+      const info = detectManifestInfo(item.path);
+      if (!info) return false;
+      const maxBytes = info.isLockfile
+        ? MAX_LOCKFILE_BYTES
+        : MAX_SINGLE_FILE_BYTES;
+      return (item.size ?? 0) <= maxBytes;
+    })
+    .sort((a, b) => a.path.split('/').length - b.path.split('/').length)
+    .slice(0, 6);
+
+  // Locate up to 8 GitHub Actions workflow files for CI/CD supply-chain auditing
+  const workflowItems = blobs
     .filter(
       (item) =>
-        !isIgnoredPath(item.path) &&
-        (item.size ?? 0) <= MAX_SINGLE_FILE_BYTES &&
-        detectManifestEcosystem(item.path) !== null
+        WORKFLOW_FILE_REGEX.test(item.path) &&
+        (item.size ?? 0) <= MAX_SINGLE_FILE_BYTES
     )
-    .sort((a, b) => a.path.split('/').length - b.path.split('/').length)
-    .slice(0, 4);
+    .slice(0, 8);
 
   const eligibleSources = blobs.filter((item) => {
-    if (isIgnoredPath(item.path)) return false;
+    if (isIgnoredSourcePath(item.path)) return false;
     if ((item.size ?? 0) > MAX_SINGLE_FILE_BYTES) return false;
     return detectLanguage(item.path) !== null;
   });
@@ -335,8 +358,8 @@ export async function fetchRepoContents(
 
   const manifestsPromise = Promise.all(
     manifestItems.map(async (item): Promise<ManifestFile | null> => {
-      const ecosystem = detectManifestEcosystem(item.path);
-      if (!ecosystem) return null;
+      const info = detectManifestInfo(item.path);
+      if (!info) return null;
       const content = await fetchRawText(
         head.owner,
         head.repo,
@@ -344,9 +367,27 @@ export async function fetchRepoContents(
         item.path
       );
       if (content === null) return null;
-      return { path: item.path, content, ecosystem };
+      return {
+        path: item.path,
+        content,
+        ecosystem: info.ecosystem,
+        kind: info.kind,
+      };
     })
   ).then((list) => list.filter((m): m is ManifestFile => m !== null));
+
+  const workflowsPromise = Promise.all(
+    workflowItems.map(async (item): Promise<WorkflowFile | null> => {
+      const content = await fetchRawText(
+        head.owner,
+        head.repo,
+        head.latestCommitSha,
+        item.path
+      );
+      if (content === null) return null;
+      return { path: item.path, content };
+    })
+  ).then((list) => list.filter((w): w is WorkflowFile => w !== null));
 
   const files: SourceFile[] = [];
   const BATCH_SIZE = 8;
@@ -380,9 +421,10 @@ export async function fetchRepoContents(
     }
   }
 
-  const [readmeContent, manifests] = await Promise.all([
+  const [readmeContent, manifests, workflows] = await Promise.all([
     readmePromise,
     manifestsPromise,
+    workflowsPromise,
   ]);
 
   return {
@@ -391,5 +433,6 @@ export async function fetchRepoContents(
     totalSourceFiles,
     readmeContent,
     manifests,
+    workflows,
   };
 }

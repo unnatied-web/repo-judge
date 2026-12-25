@@ -103,7 +103,8 @@ export type SecurityCategory =
   | 'client_exposure'
   | 'injection_xss'
   | 'open_zones'
-  | 'dependency_cves';
+  | 'dependency_cves'
+  | 'cicd_supply_chain';
 
 export type SecurityCheckStatus = 'pass' | 'warn' | 'fail';
 
