@@ -1,20 +1,34 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, Code2, Download, FileCode2, Link2 } from 'lucide-react';
+import {
+  Check,
+  Code2,
+  Download,
+  FileCode2,
+  GitPullRequest,
+  Link2,
+  Shield,
+} from 'lucide-react';
 import type { AuditReport } from '@/lib/types';
 import {
   buildBadgeMarkdown,
   buildMarkdownReport,
   triggerFileDownload,
 } from '@/lib/reportExport';
+import {
+  buildGitHubActionGateYaml,
+  buildSarifReport,
+} from '@/lib/sarifExport';
 
 interface ReportActionsBarProps {
   report: AuditReport;
 }
 
 export default function ReportActionsBar({ report }: ReportActionsBarProps) {
-  const [copiedKey, setCopiedKey] = useState<'link' | 'badge' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'link' | 'badge' | 'gate' | null>(
+    null
+  );
 
   function getOrigin(): string {
     if (typeof window !== 'undefined' && window.location.origin) {
@@ -23,7 +37,7 @@ export default function ReportActionsBar({ report }: ReportActionsBarProps) {
     return 'https://repo-judge.vercel.app';
   }
 
-  async function copyText(text: string, key: 'link' | 'badge') {
+  async function copyText(text: string, key: 'link' | 'badge' | 'gate') {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
@@ -41,6 +55,11 @@ export default function ReportActionsBar({ report }: ReportActionsBarProps) {
   function handleCopyBadge() {
     const snippet = buildBadgeMarkdown(report.repo, getOrigin());
     void copyText(snippet, 'badge');
+  }
+
+  function handleCopyPrGate() {
+    const yaml = buildGitHubActionGateYaml(getOrigin(), 65);
+    void copyText(yaml, 'gate');
   }
 
   function handleDownloadMarkdown() {
@@ -62,14 +81,24 @@ export default function ReportActionsBar({ report }: ReportActionsBarProps) {
     );
   }
 
+  function handleDownloadSarif() {
+    const safeName = report.repo.replace(/\//g, '__');
+    const sarif = buildSarifReport(report, getOrigin());
+    triggerFileDownload(
+      `repojudge-${safeName}.sarif`,
+      JSON.stringify(sarif, null, 2),
+      'application/sarif+json;charset=utf-8'
+    );
+  }
+
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2">
       <div className="flex items-center gap-2 text-xs text-[var(--fg-muted)]">
         <span className="font-mono font-semibold text-[var(--fg-default)]">
-          Share &amp; Export
+          Share, CI &amp; Export
         </span>
-        <span className="hidden text-[var(--fg-subtle)] sm:inline">
-          Live badge: <code className="font-mono">/api/badge/{report.repo}</code>
+        <span className="hidden text-[var(--fg-subtle)] md:inline">
+          SARIF: <code className="font-mono">/api/sarif/{report.repo}</code>
         </span>
       </div>
 
@@ -97,7 +126,29 @@ export default function ReportActionsBar({ report }: ReportActionsBarProps) {
           ) : (
             <Code2 className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
           )}
-          {copiedKey === 'badge' ? 'Badge MD copied' : 'README Badge'}
+          {copiedKey === 'badge' ? 'Badge copied' : 'README Badge'}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleCopyPrGate}
+          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--fg-default)] transition hover:border-[var(--accent-emphasis)]"
+        >
+          {copiedKey === 'gate' ? (
+            <Check className="h-3.5 w-3.5 text-[var(--success-fg)]" />
+          ) : (
+            <GitPullRequest className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
+          )}
+          {copiedKey === 'gate' ? 'YAML copied' : 'PR Gate YAML'}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleDownloadSarif}
+          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--fg-default)] transition hover:border-[var(--accent-emphasis)]"
+        >
+          <Shield className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
+          .sarif
         </button>
 
         <button
