@@ -19,7 +19,7 @@ import { analyzeRepoHygiene } from './hygiene';
 import { calculateAuditScore } from './scorer';
 import { generateAIVerdict } from './ai';
 
-const MAX_ANALYZED_FILES = 35;
+const MAX_ANALYZED_FILES = 200;
 const WORST_FILES_LIMIT = 3;
 const MAX_SNIPPET_LINES = 120;
 
@@ -169,6 +169,7 @@ export async function runRepoAudit(options: {
       commitSha: head.latestCommitSha,
       analyzedFilesCount: contents.files.length,
       totalSourceFiles: contents.totalSourceFiles,
+      ingestionMode: contents.ingestionMode,
       cacheStatus: 'MISS',
       score,
       tier,

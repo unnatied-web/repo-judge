@@ -145,6 +145,7 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
     commitDiscipline,
     calibrationProfile,
     unusedExports,
+    ingestionMode,
   } = report;
   const tierStyle = TIER_STYLES[report.tier];
 
@@ -266,7 +267,7 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
         </div>
 
         {/* Score Ring + 4-Column Hairline Metrics Strip */}
-        <div className="grid grid-cols-1 divide-y divide-[var(--border-muted)] lg:grid-cols-[220px_1fr] lg:divide-x lg:divide-y-0">
+        <div className="grid grid-cols-1 divide-y divide-[var(--border-muted)] lg:grid-cols-[240px_1fr] lg:divide-x lg:divide-y-0">
           <div className="flex items-center gap-4 px-5 py-4">
             <ScoreRing score={report.score} color={tierStyle.ring} />
             <div className="min-w-0">
@@ -277,6 +278,13 @@ export default function AuditMetrics({ report }: AuditMetricsProps) {
                 {report.analyzedFilesCount} of {report.totalSourceFiles} source
                 files scanned
               </p>
+              {ingestionMode && (
+                <p className="mt-1 font-mono text-[10px] text-[var(--fg-subtle)]">
+                  {ingestionMode === 'tarball'
+                    ? '1-shot tarball (up to 200)'
+                    : 'Git Tree API fallback'}
+                </p>
+              )}
             </div>
           </div>
 

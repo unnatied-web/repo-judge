@@ -109,6 +109,8 @@ export interface CommitDisciplineReport {
 
 export type CalibrationProfile = 'solo' | 'team';
 
+export type IngestionMode = 'tarball' | 'api';
+
 export type SecuritySeverity = 'critical' | 'high' | 'medium';
 
 export type SecurityCategory =
@@ -174,6 +176,7 @@ export interface AuditReport {
   commitSha: string;
   analyzedFilesCount: number;
   totalSourceFiles: number;
+  ingestionMode?: IngestionMode;
   cacheStatus: 'HIT' | 'MISS';
   score: number;
   tier: AuditTier;

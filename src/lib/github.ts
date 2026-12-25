@@ -1,10 +1,16 @@
-import type { CommitSummary, SourceFile, SupportedLanguage } from './types';
+import type {
+  CommitSummary,
+  IngestionMode,
+  SourceFile,
+  SupportedLanguage,
+} from './types';
 import type {
   ManifestEcosystem,
   ManifestFile,
   ManifestKind,
 } from './osvScanner';
 import type { WorkflowFile } from './cicdScanner';
+import { extractTarGz } from './tarball';
 
 export class GitHubError extends Error {
   status: number;
@@ -32,6 +38,7 @@ export interface RepoContentsResult {
   readmeContent: string | null;
   manifests: ManifestFile[];
   workflows: WorkflowFile[];
+  ingestionMode: IngestionMode;
 }
 
 interface GitHubTreeItem {
@@ -82,7 +89,9 @@ const IGNORED_FILE_PATTERNS: RegExp[] = [
 const WORKFLOW_FILE_REGEX = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
 
 const MAX_SINGLE_FILE_BYTES = 200_000;
-const MAX_LOCKFILE_BYTES = 2_000_000; // Allow up to 2 MB lockfiles for transitive CVE scans
+const MAX_LOCKFILE_BYTES = 2_000_000;
+const MAX_TARBALL_BYTES = 15 * 1024 * 1024; // 15 MB compressed tarball cap
+const API_FALLBACK_MAX_FILES = 45;
 
 function getGitHubHeaders(): HeadersInit {
   const headers: Record<string, string> = {
@@ -299,9 +308,168 @@ async function fetchRawText(
   }
 }
 
-export async function fetchRepoContents(
+async function downloadBoundedBuffer(
+  url: string,
+  maxBytes: number
+): Promise<Buffer | null> {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'RepoJudge-Static-Auditor' },
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15_000),
+  });
+
+  if (!res.ok || !res.body) return null;
+
+  const contentLengthHeader = res.headers.get('content-length');
+  if (contentLengthHeader) {
+    const declaredSize = Number.parseInt(contentLengthHeader, 10);
+    if (!Number.isNaN(declaredSize) && declaredSize > maxBytes) {
+      await res.body.cancel().catch(() => {});
+      return null;
+    }
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+
+  return Buffer.concat(chunks, total);
+}
+
+/**
+ * 1-shot tarball ingestion via codeload.github.com (0 REST API quota cost).
+ * Breaks the 35-file cap up to `maxFiles` (default 200) in a single streamed download.
+ */
+async function fetchRepoContentsViaTarball(
   head: RepoHeadInfo,
-  maxFiles = 35
+  maxFiles: number
+): Promise<RepoContentsResult | null> {
+  const tarballUrl = `https://codeload.github.com/${encodeURIComponent(
+    head.owner
+  )}/${encodeURIComponent(head.repo)}/tar.gz/${encodeURIComponent(
+    head.latestCommitSha
+  )}`;
+
+  try {
+    const gzBuffer = await downloadBoundedBuffer(tarballUrl, MAX_TARBALL_BYTES);
+    if (!gzBuffer) return null;
+
+    const entries = await extractTarGz(gzBuffer, {
+      stripRootDir: true,
+      maxFileCaptureBytes: MAX_LOCKFILE_BYTES,
+    });
+
+    if (entries.length === 0) return null;
+
+    const allRepoPaths = entries.map((e) => e.path);
+
+    const readmeEntry = entries.find(
+      (e) => /^readme(\.md|\.txt)?$/i.test(e.path) && e.content !== null
+    );
+    const readmeContent = readmeEntry?.content
+      ? readmeEntry.content.toString('utf8')
+      : null;
+
+    const manifestEntries = entries
+      .filter((e) => {
+        if (e.content === null || hasIgnoredSegment(e.path)) return false;
+        const info = detectManifestInfo(e.path);
+        if (!info) return false;
+        const cap = info.isLockfile ? MAX_LOCKFILE_BYTES : MAX_SINGLE_FILE_BYTES;
+        return e.size <= cap;
+      })
+      .sort((a, b) => a.path.split('/').length - b.path.split('/').length)
+      .slice(0, 8);
+
+    const manifests: ManifestFile[] = [];
+    for (const entry of manifestEntries) {
+      const info = detectManifestInfo(entry.path);
+      if (!info || !entry.content) continue;
+      manifests.push({
+        path: entry.path,
+        content: entry.content.toString('utf8'),
+        ecosystem: info.ecosystem,
+        kind: info.kind,
+      });
+    }
+
+    const workflows: WorkflowFile[] = entries
+      .filter(
+        (e) =>
+          e.content !== null &&
+          WORKFLOW_FILE_REGEX.test(e.path) &&
+          e.size <= MAX_SINGLE_FILE_BYTES
+      )
+      .slice(0, 10)
+      .map((e) => ({
+        path: e.path,
+        content: e.content!.toString('utf8'),
+      }));
+
+    const eligibleSources = entries.filter((e) => {
+      if (e.content === null) return false;
+      if (isIgnoredSourcePath(e.path)) return false;
+      if (e.size > MAX_SINGLE_FILE_BYTES) return false;
+      return detectLanguage(e.path) !== null;
+    });
+
+    const totalSourceFiles = eligibleSources.length;
+
+    const selectedEntries = [...eligibleSources]
+      .sort((a, b) => scoreFilePriority(b.path) - scoreFilePriority(a.path))
+      .slice(0, maxFiles);
+
+    const files: SourceFile[] = [];
+    for (const entry of selectedEntries) {
+      const language = detectLanguage(entry.path);
+      if (!language || !entry.content) continue;
+      const content = entry.content.toString('utf8');
+      files.push({
+        path: entry.path,
+        content,
+        language,
+        lineCount: content.split(/\r?\n/).length,
+      });
+    }
+
+    return {
+      allRepoPaths,
+      files,
+      totalSourceFiles,
+      readmeContent,
+      manifests,
+      workflows,
+      ingestionMode: 'tarball',
+    };
+  } catch (err) {
+    console.warn('[github] Tarball ingestion failed; falling back to Git Tree API:', err);
+    return null;
+  }
+}
+
+/**
+ * Fallback Git Tree + batched raw fetch for huge >15 MB repositories.
+ */
+async function fetchRepoContentsViaApi(
+  head: RepoHeadInfo,
+  maxFiles: number
 ): Promise<RepoContentsResult> {
   const treeData = await fetchGitHubJson<{
     tree: GitHubTreeItem[];
@@ -317,7 +485,6 @@ export async function fetchRepoContents(
     /^readme(\.md|\.txt)?$/i.test(item.path)
   );
 
-  // Locate up to 6 manifests + transitive lockfiles (root-first)
   const manifestItems = blobs
     .filter((item) => {
       if (hasIgnoredSegment(item.path)) return false;
@@ -331,7 +498,6 @@ export async function fetchRepoContents(
     .sort((a, b) => a.path.split('/').length - b.path.split('/').length)
     .slice(0, 6);
 
-  // Locate up to 8 GitHub Actions workflow files for CI/CD supply-chain auditing
   const workflowItems = blobs
     .filter(
       (item) =>
@@ -350,7 +516,7 @@ export async function fetchRepoContents(
 
   const selectedItems = [...eligibleSources]
     .sort((a, b) => scoreFilePriority(b.path) - scoreFilePriority(a.path))
-    .slice(0, maxFiles);
+    .slice(0, Math.min(maxFiles, API_FALLBACK_MAX_FILES));
 
   const readmePromise = readmeItem
     ? fetchRawText(head.owner, head.repo, head.latestCommitSha, readmeItem.path)
@@ -434,5 +600,21 @@ export async function fetchRepoContents(
     readmeContent,
     manifests,
     workflows,
+    ingestionMode: 'api',
   };
+}
+
+/**
+ * Downloads repository contents via 1-shot tarball ingestion (up to 200 files),
+ * automatically falling back to GitHub Git Tree API if the archive exceeds 15 MB.
+ */
+export async function fetchRepoContents(
+  head: RepoHeadInfo,
+  maxFiles = 200
+): Promise<RepoContentsResult> {
+  const fromTarball = await fetchRepoContentsViaTarball(head, maxFiles);
+  if (fromTarball) {
+    return fromTarball;
+  }
+  return fetchRepoContentsViaApi(head, maxFiles);
 }
