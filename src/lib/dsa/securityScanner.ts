@@ -11,6 +11,7 @@ import type {
 export interface SecurityScanInput {
   allRepoPaths: string[];
   files: SourceFile[];
+  extraFindings?: SecurityFinding[];
 }
 
 type AddFindingFn = (finding: SecurityFinding) => void;
@@ -270,6 +271,12 @@ const CHECKLIST_META: Array<{
     description:
       'Catches disabled TLS checks, wildcard CORS, hardcoded JWT fallbacks, and plain HTTP APIs.',
   },
+  {
+    id: 'dependency_cves',
+    label: 'Dependency CVEs (OSV.dev)',
+    description:
+      'Queries OSV.dev for known vulnerabilities in package.json, requirements.txt, and pom.xml.',
+  },
 ];
 
 const COMMENT_PREFIXES = ['//', '#', '*', '/*', '<!--'];
@@ -479,10 +486,10 @@ function buildChecklist(findings: SecurityFinding[]): SecurityChecklistItem[] {
 /**
  * Deterministic Stage 4 DevSecOps scanner:
  * traces sensitive documents, hardcoded/high-entropy secrets, client bundle leaks,
- * injection/XSS sinks, and misconfigured open zones before deployment.
+ * injection/XSS sinks, open zones, and OSV.dev dependency CVEs before deployment.
  */
 export function analyzeRepoSecurity(input: SecurityScanInput): SecurityReport {
-  const { allRepoPaths, files } = input;
+  const { allRepoPaths, files, extraFindings = [] } = input;
   const findings: SecurityFinding[] = [];
   const seenKeys = new Set<string>();
 
@@ -509,6 +516,7 @@ export function analyzeRepoSecurity(input: SecurityScanInput): SecurityReport {
   }
 
   files.forEach((file) => scanSourceFile(file, addFinding));
+  extraFindings.forEach((finding) => addFinding(finding));
 
   findings.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
 

@@ -1,4 +1,5 @@
 import type { SourceFile, SupportedLanguage } from './types';
+import type { ManifestEcosystem, ManifestFile } from './osvScanner';
 
 export class GitHubError extends Error {
   status: number;
@@ -23,6 +24,7 @@ export interface RepoContentsResult {
   files: SourceFile[];
   totalSourceFiles: number;
   readmeContent: string | null;
+  manifests: ManifestFile[];
 }
 
 interface GitHubTreeItem {
@@ -134,6 +136,14 @@ function detectLanguage(filePath: string): SupportedLanguage | null {
   }
   if (lower.endsWith('.py')) return 'py';
   if (lower.endsWith('.java')) return 'java';
+  return null;
+}
+
+function detectManifestEcosystem(filePath: string): ManifestEcosystem | null {
+  const fileName = filePath.split('/').pop()?.toLowerCase() ?? '';
+  if (fileName === 'package.json') return 'npm';
+  if (fileName === 'requirements.txt') return 'PyPI';
+  if (fileName === 'pom.xml') return 'Maven';
   return null;
 }
 
@@ -250,7 +260,7 @@ async function fetchRawText(
 
 /**
  * Fetches the recursive file tree (1 API call) + batched raw text for up to `maxFiles`
- * core source files and the root README.
+ * core source files, dependency manifests, and the root README.
  */
 export async function fetchRepoContents(
   head: RepoHeadInfo,
@@ -271,6 +281,17 @@ export async function fetchRepoContents(
     /^readme(\.md|\.txt)?$/i.test(item.path)
   );
 
+  // Locate up to 4 dependency manifests (root first)
+  const manifestItems = blobs
+    .filter(
+      (item) =>
+        !isIgnoredPath(item.path) &&
+        (item.size ?? 0) <= MAX_SINGLE_FILE_BYTES &&
+        detectManifestEcosystem(item.path) !== null
+    )
+    .sort((a, b) => a.path.split('/').length - b.path.split('/').length)
+    .slice(0, 4);
+
   // Filter eligible source files
   const eligibleSources = blobs.filter((item) => {
     if (isIgnoredPath(item.path)) return false;
@@ -285,10 +306,25 @@ export async function fetchRepoContents(
     .sort((a, b) => scoreFilePriority(b.path) - scoreFilePriority(a.path))
     .slice(0, maxFiles);
 
-  // Fetch README + selected source files in controlled batches of 8
+  // Fetch README + manifests + selected source files in parallel
   const readmePromise = readmeItem
     ? fetchRawText(head.owner, head.repo, head.latestCommitSha, readmeItem.path)
     : Promise.resolve(null);
+
+  const manifestsPromise = Promise.all(
+    manifestItems.map(async (item): Promise<ManifestFile | null> => {
+      const ecosystem = detectManifestEcosystem(item.path);
+      if (!ecosystem) return null;
+      const content = await fetchRawText(
+        head.owner,
+        head.repo,
+        head.latestCommitSha,
+        item.path
+      );
+      if (content === null) return null;
+      return { path: item.path, content, ecosystem };
+    })
+  ).then((list) => list.filter((m): m is ManifestFile => m !== null));
 
   const files: SourceFile[] = [];
   const BATCH_SIZE = 8;
@@ -322,12 +358,16 @@ export async function fetchRepoContents(
     }
   }
 
-  const readmeContent = await readmePromise;
+  const [readmeContent, manifests] = await Promise.all([
+    readmePromise,
+    manifestsPromise,
+  ]);
 
   return {
     allRepoPaths,
     files,
     totalSourceFiles,
     readmeContent,
+    manifests,
   };
 }

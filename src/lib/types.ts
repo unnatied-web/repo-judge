@@ -80,7 +80,8 @@ export type SecurityCategory =
   | 'leaked_secrets'
   | 'client_exposure'
   | 'injection_xss'
-  | 'open_zones';
+  | 'open_zones'
+  | 'dependency_cves';
 
 export type SecurityCheckStatus = 'pass' | 'warn' | 'fail';
 

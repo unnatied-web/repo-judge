@@ -16,6 +16,7 @@ import { analyzeFilesComplexity } from '@/lib/dsa/astComplexity';
 import { getTopWorstFiles } from '@/lib/dsa/maxHeap';
 import { detectDuplicateCode } from '@/lib/dsa/duplicateHasher';
 import { analyzeRepoSecurity } from '@/lib/dsa/securityScanner';
+import { scanDependenciesWithOSV } from '@/lib/osvScanner';
 import { analyzeRepoHygiene } from '@/lib/hygiene';
 import { calculateAuditScore } from '@/lib/scorer';
 import { generateAIVerdict } from '@/lib/ai';
@@ -127,7 +128,7 @@ export async function POST(request: Request) {
       } satisfies AuditReport);
     }
 
-    // 3) Download repo file tree + up to 35 prioritized source files
+    // 3) Download repo file tree + up to 35 prioritized source files + manifests
     const contents = await fetchRepoContents(head, MAX_ANALYZED_FILES);
     if (contents.files.length === 0) {
       return NextResponse.json(
@@ -139,7 +140,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // 4) Run all 6 static DSA + Security engines
+    // 4) Run all static DSA + DevSecOps + OSV.dev CVE engines
     const graph = analyzeDependencyGraph(contents.files);
     const complexities = analyzeFilesComplexity(contents.files, graph);
     const worstFiles = getTopWorstFiles(complexities, WORST_FILES_LIMIT);
@@ -150,9 +151,11 @@ export async function POST(request: Request) {
       readmeContent: contents.readmeContent,
       totalCommits: head.totalCommits,
     });
+    const cveFindings = await scanDependenciesWithOSV(contents.manifests);
     const security = analyzeRepoSecurity({
       allRepoPaths: contents.allRepoPaths,
       files: contents.files,
+      extraFindings: cveFindings,
     });
 
     // Keep hygiene secret badge in sync with deep security scanner
