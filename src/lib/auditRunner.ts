@@ -7,7 +7,7 @@ import {
 } from './github';
 import { getSharedAuditCache } from './dsa/lruCache';
 import { analyzeDependencyGraph } from './dsa/directedGraph';
-import { analyzeFilesComplexity } from './dsa/astComplexity';
+import { analyzeFilesComplexityAsync } from './dsa/astComplexity';
 import { getTopWorstFiles } from './dsa/maxHeap';
 import { detectDuplicateCode } from './dsa/duplicateHasher';
 import { analyzeRepoSecurity } from './dsa/securityScanner';
@@ -64,7 +64,7 @@ export async function runRepoAudit(options: {
     }
 
     const graph = analyzeDependencyGraph(contents.files);
-    const complexities = analyzeFilesComplexity(contents.files, graph);
+    const complexities = await analyzeFilesComplexityAsync(contents.files, graph);
     const worstFiles = getTopWorstFiles(complexities, WORST_FILES_LIMIT);
     const duplicates = detectDuplicateCode(contents.files, 5);
     const commitDiscipline = analyzeCommitHistory(head.commits);

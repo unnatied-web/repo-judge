@@ -5,6 +5,7 @@ import type {
   SourceFile,
   SupportedLanguage,
 } from '../types';
+import { analyzeWithTreeSitterAST } from './treeSitterAst';
 
 interface ComplexityMetrics {
   cyclomaticComplexity: number;
@@ -68,7 +69,7 @@ function analyzeWithTypeScriptAST(file: SourceFile): ComplexityMetrics {
     SCRIPT_KIND_MAP[file.language] ?? ts.ScriptKind.TS
   );
 
-  let cyclomaticComplexity = 1; // Base path through the file
+  let cyclomaticComplexity = 1;
   let maxNestingDepth = 0;
 
   const visit = (node: ts.Node, currentDepth: number): void => {
@@ -108,7 +109,7 @@ function popFinishedIndentBlocks(indentStack: number[], indent: number): void {
 }
 
 /**
- * Indentation-stack heuristic parser for Python files in O(N) lines.
+ * Fallback indentation-stack heuristic parser for Python files in O(N) lines.
  */
 function analyzePythonHeuristic(content: string): ComplexityMetrics {
   const lines = content.split(/\r?\n/);
@@ -152,7 +153,6 @@ function updateBraceDepth(
   for (const ch of line) {
     if (ch === '{') {
       state.braceDepth++;
-      // Subtract 2 typical outer levels (class + method) to approximate control nesting
       state.maxNestingDepth = Math.max(
         state.maxNestingDepth,
         state.braceDepth - 2
@@ -164,7 +164,7 @@ function updateBraceDepth(
 }
 
 /**
- * Brace-depth heuristic parser for Java and other C-style files in O(N) lines.
+ * Fallback brace-depth heuristic parser for Java and other C-style files.
  */
 function analyzeBraceHeuristic(content: string): ComplexityMetrics {
   const stripped = content
@@ -203,7 +203,7 @@ function computeOffenderScore(metrics: {
   return Math.round(raw * 10) / 10;
 }
 
-function measureFile(file: SourceFile): {
+function measureFileSync(file: SourceFile): {
   analysisMode: 'ast' | 'heuristic';
   metrics: ComplexityMetrics;
 } {
@@ -222,8 +222,54 @@ function measureFile(file: SourceFile): {
   };
 }
 
+async function measureFileAsync(file: SourceFile): Promise<{
+  analysisMode: 'ast' | 'heuristic';
+  metrics: ComplexityMetrics;
+}> {
+  if (AST_LANGUAGES.has(file.language)) {
+    return { analysisMode: 'ast', metrics: analyzeWithTypeScriptAST(file) };
+  }
+
+  if (file.language === 'py' || file.language === 'java') {
+    const astMetrics = await analyzeWithTreeSitterAST(
+      file.language,
+      file.content
+    );
+    if (astMetrics) {
+      return { analysisMode: 'ast', metrics: astMetrics };
+    }
+  }
+
+  return measureFileSync(file);
+}
+
+function buildFileComplexity(
+  file: SourceFile,
+  analysisMode: 'ast' | 'heuristic',
+  metrics: ComplexityMetrics,
+  degrees: { fanIn: number; fanOut: number }
+): FileComplexity {
+  return {
+    path: file.path,
+    language: file.language,
+    analysisMode,
+    cyclomaticComplexity: metrics.cyclomaticComplexity,
+    maxNestingDepth: metrics.maxNestingDepth,
+    lineCount: file.lineCount,
+    fanIn: degrees.fanIn,
+    fanOut: degrees.fanOut,
+    offenderScore: computeOffenderScore({
+      cyclomaticComplexity: metrics.cyclomaticComplexity,
+      maxNestingDepth: metrics.maxNestingDepth,
+      lineCount: file.lineCount,
+      fanIn: degrees.fanIn,
+      fanOut: degrees.fanOut,
+    }),
+  };
+}
+
 /**
- * Analyzes complexity and computes offender scores for all source files.
+ * Synchronous complexity analyzer (TS/JS AST + heuristic fallback for non-JS).
  */
 export function analyzeFilesComplexity(
   files: SourceFile[],
@@ -237,25 +283,32 @@ export function analyzeFilesComplexity(
   );
 
   return files.map((file) => {
-    const { analysisMode, metrics } = measureFile(file);
+    const { analysisMode, metrics } = measureFileSync(file);
     const degrees = degreeMap.get(file.path) ?? { fanIn: 0, fanOut: 0 };
-
-    return {
-      path: file.path,
-      language: file.language,
-      analysisMode,
-      cyclomaticComplexity: metrics.cyclomaticComplexity,
-      maxNestingDepth: metrics.maxNestingDepth,
-      lineCount: file.lineCount,
-      fanIn: degrees.fanIn,
-      fanOut: degrees.fanOut,
-      offenderScore: computeOffenderScore({
-        cyclomaticComplexity: metrics.cyclomaticComplexity,
-        maxNestingDepth: metrics.maxNestingDepth,
-        lineCount: file.lineCount,
-        fanIn: degrees.fanIn,
-        fanOut: degrees.fanOut,
-      }),
-    };
+    return buildFileComplexity(file, analysisMode, metrics, degrees);
   });
+}
+
+/**
+ * Full multi-language AST complexity analyzer:
+ * TypeScript Compiler AST for JS/TS + Web Tree-sitter WASM AST for Python & Java.
+ */
+export async function analyzeFilesComplexityAsync(
+  files: SourceFile[],
+  graph?: DependencyGraphResult
+): Promise<FileComplexity[]> {
+  const degreeMap = new Map(
+    (graph?.nodes ?? []).map((node) => [
+      node.path,
+      { fanIn: node.inDegree, fanOut: node.outDegree },
+    ])
+  );
+
+  return Promise.all(
+    files.map(async (file) => {
+      const { analysisMode, metrics } = await measureFileAsync(file);
+      const degrees = degreeMap.get(file.path) ?? { fanIn: 0, fanOut: 0 };
+      return buildFileComplexity(file, analysisMode, metrics, degrees);
+    })
+  );
 }
