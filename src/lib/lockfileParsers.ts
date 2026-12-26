@@ -178,7 +178,7 @@ export function parsePoetryLock(
   manifestPath: string
 ): ParsedDependency[] {
   const deps: ParsedDependency[] = [];
-  const blocks = content.split(/^[[package]]\s*$/m).slice(1);
+  const blocks = content.split(/^\[\[package\]\]\s*$/m).slice(1);
 
   for (const block of blocks) {
     const nameMatch = block.match(/^\s*name\s*=\s*["']([^"']+)["']/m);
