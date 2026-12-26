@@ -11,7 +11,7 @@ import {
 } from './lockfileParsers';
 
 export { parsePackageLockJson, parsePnpmLockYaml, parsePoetryLock };
-export type { ManifestEcosystem, ManifestFile, ManifestKind, ParsedDependency };
+export type { ManifestEcosystem, ManifestFile, ManifestKind };
 
 export interface DependencyCveFinding {
   id: string;

@@ -11,8 +11,6 @@ import {
   type RepoHeadInfo,
 } from './tarballIngestion';
 
-export type { RepoContentsResult, RepoHeadInfo };
-
 export class GitHubError extends Error {
   status: number;
   constructor(message: string, status = 500) {

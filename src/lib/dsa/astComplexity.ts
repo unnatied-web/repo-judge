@@ -5,13 +5,12 @@ import type {
   SourceFile,
   SupportedLanguage,
 } from '../types';
+import {
+  analyzeBraceHeuristic,
+  analyzePythonHeuristic,
+  type ComplexityMetrics,
+} from './heuristicComplexity';
 import { analyzeWithTreeSitterAST } from './treeSitterAst';
-
-interface ComplexityMetrics {
-  cyclomaticComplexity: number;
-  cognitiveComplexity: number;
-  maxNestingDepth: number;
-}
 
 const AST_LANGUAGES = new Set<SupportedLanguage>(['ts', 'tsx', 'js', 'jsx']);
 
@@ -36,6 +35,13 @@ const NESTING_ONLY_KINDS = new Set<ts.SyntaxKind>([
 
 const BRANCH_ONLY_KINDS = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.CaseClause,
+  ts.SyntaxKind.CatchClause,
+  ts.SyntaxKind.ConditionalExpression,
+]);
+
+const COG_STRUCTURAL_KINDS = new Set<ts.SyntaxKind>([
+  ...LOOP_KINDS,
+  ts.SyntaxKind.SwitchStatement,
   ts.SyntaxKind.CatchClause,
   ts.SyntaxKind.ConditionalExpression,
 ]);
@@ -66,6 +72,40 @@ function getLogicalOperatorKind(node: ts.Node): ts.SyntaxKind | null {
   return LOGICAL_OP_KINDS.has(op) ? op : null;
 }
 
+function stepNonIfCognitive(
+  node: ts.Node,
+  logicalOp: ts.SyntaxKind | null,
+  cogDepth: number,
+  inFunction: boolean
+): { delta: number; nextCogDepth: number; nextInFunction: boolean } {
+  if (COG_STRUCTURAL_KINDS.has(node.kind)) {
+    return {
+      delta: 1 + cogDepth,
+      nextCogDepth: cogDepth + 1,
+      nextInFunction: inFunction,
+    };
+  }
+
+  if (logicalOp !== null) {
+    const parentOp = node.parent ? getLogicalOperatorKind(node.parent) : null;
+    return {
+      delta: parentOp !== logicalOp ? 1 : 0,
+      nextCogDepth: cogDepth,
+      nextInFunction: inFunction,
+    };
+  }
+
+  if (FUNCTION_KINDS.has(node.kind)) {
+    return {
+      delta: 0,
+      nextCogDepth: inFunction ? cogDepth + 1 : cogDepth,
+      nextInFunction: true,
+    };
+  }
+
+  return { delta: 0, nextCogDepth: cogDepth, nextInFunction: inFunction };
+}
+
 /**
  * Walks the real JS/TS Abstract Syntax Tree (AST) via recursive DFS in O(N) nodes.
  * Computes Cyclomatic Complexity, Sonar-style Cognitive Complexity, and Max Nesting Depth.
@@ -93,188 +133,41 @@ function analyzeWithTypeScriptAST(file: SourceFile): ComplexityMetrics {
     const isLoop = LOOP_KINDS.has(node.kind);
     const logicalOp = getLogicalOperatorKind(node);
 
-    const addsBranch =
-      isIf ||
-      isLoop ||
-      BRANCH_ONLY_KINDS.has(node.kind) ||
-      logicalOp !== null;
+    if (isIf || isLoop || BRANCH_ONLY_KINDS.has(node.kind) || logicalOp !== null) {
+      cyclomaticComplexity++;
+    }
 
     const addsNesting =
-      isLoop ||
-      NESTING_ONLY_KINDS.has(node.kind) ||
-      (isIf && !isElseIfNode(node));
-
-    if (addsBranch) cyclomaticComplexity++;
-
+      isLoop || NESTING_ONLY_KINDS.has(node.kind) || (isIf && !isElseIfNode(node));
     const nextDepth = addsNesting ? currentDepth + 1 : currentDepth;
     maxNestingDepth = Math.max(maxNestingDepth, nextDepth);
 
-    // Special handling for IfStatement to match exact Sonar Cognitive Complexity
     if (ts.isIfStatement(node)) {
-      const elseIf = isElseIfNode(node);
-      cognitiveComplexity += elseIf ? 1 : 1 + cogDepth;
-
+      cognitiveComplexity += isElseIfNode(node) ? 1 : 1 + cogDepth;
       visit(node.expression, nextDepth, cogDepth, inFunction);
       visit(node.thenStatement, nextDepth, cogDepth + 1, inFunction);
 
-      if (node.elseStatement) {
-        if (ts.isIfStatement(node.elseStatement)) {
-          visit(node.elseStatement, nextDepth, cogDepth, inFunction);
-        } else {
-          cognitiveComplexity += 1;
-          visit(node.elseStatement, nextDepth, cogDepth + 1, inFunction);
-        }
+      const elseStmt = node.elseStatement;
+      if (!elseStmt) return;
+      if (ts.isIfStatement(elseStmt)) {
+        visit(elseStmt, nextDepth, cogDepth, inFunction);
+      } else {
+        cognitiveComplexity += 1;
+        visit(elseStmt, nextDepth, cogDepth + 1, inFunction);
       }
       return;
     }
 
-    let nextCogDepth = cogDepth;
-    let nextInFunction = inFunction;
-
-    if (
-      isLoop ||
-      node.kind === ts.SyntaxKind.SwitchStatement ||
-      node.kind === ts.SyntaxKind.CatchClause ||
-      node.kind === ts.SyntaxKind.ConditionalExpression
-    ) {
-      cognitiveComplexity += 1 + cogDepth;
-      nextCogDepth = cogDepth + 1;
-    } else if (logicalOp !== null) {
-      const parentOp = node.parent ? getLogicalOperatorKind(node.parent) : null;
-      if (parentOp !== logicalOp) {
-        cognitiveComplexity += 1;
-      }
-    } else if (FUNCTION_KINDS.has(node.kind)) {
-      if (inFunction) {
-        nextCogDepth = cogDepth + 1;
-      }
-      nextInFunction = true;
-    }
+    const step = stepNonIfCognitive(node, logicalOp, cogDepth, inFunction);
+    cognitiveComplexity += step.delta;
 
     ts.forEachChild(node, (child) =>
-      visit(child, nextDepth, nextCogDepth, nextInFunction)
+      visit(child, nextDepth, step.nextCogDepth, step.nextInFunction)
     );
   };
 
   visit(sourceFile, 0, 0, false);
   return { cyclomaticComplexity, cognitiveComplexity, maxNestingDepth };
-}
-
-function popFinishedIndentBlocks(indentStack: number[], indent: number): void {
-  while (
-    indentStack.length > 0 &&
-    indentStack[indentStack.length - 1] >= indent
-  ) {
-    indentStack.pop();
-  }
-}
-
-/**
- * Fallback indentation-stack heuristic parser for Python files in O(N) lines.
- */
-function analyzePythonHeuristic(content: string): ComplexityMetrics {
-  const lines = content.split(/\r?\n/);
-  let cyclomaticComplexity = 1;
-  let cognitiveComplexity = 0;
-  let maxNestingDepth = 0;
-  const indentStack: number[] = [];
-
-  for (const rawLine of lines) {
-    const withoutComment = rawLine.replace(/#.*$/, '');
-    if (withoutComment.trim().length === 0) continue;
-
-    const expanded = withoutComment.replace(/\t/g, '    ');
-    const indent = expanded.length - expanded.trimStart().length;
-    const trimmed = expanded.trim();
-
-    popFinishedIndentBlocks(indentStack, indent);
-
-    if (/^(if|elif|for|while|except|case)\b/.test(trimmed)) {
-      cyclomaticComplexity++;
-    }
-
-    if (/^(if|for|while|except|match)\b/.test(trimmed)) {
-      cognitiveComplexity += 1 + indentStack.length;
-    } else if (/^(elif|else)\b/.test(trimmed)) {
-      cognitiveComplexity += 1;
-    }
-
-    const logicalOps = trimmed.match(/\b(and|or)\b/g);
-    const logicalCount = logicalOps?.length ?? 0;
-    cyclomaticComplexity += logicalCount;
-    if (logicalCount > 0) cognitiveComplexity += 1;
-
-    const isControlBlock =
-      /^(if|for|while|try|with|match)\b/.test(trimmed) && trimmed.endsWith(':');
-
-    if (isControlBlock) {
-      indentStack.push(indent);
-      maxNestingDepth = Math.max(maxNestingDepth, indentStack.length);
-    }
-  }
-
-  return { cyclomaticComplexity, cognitiveComplexity, maxNestingDepth };
-}
-
-function updateBraceDepth(
-  line: string,
-  state: { braceDepth: number; maxNestingDepth: number }
-): void {
-  for (const ch of line) {
-    if (ch === '{') {
-      state.braceDepth++;
-      state.maxNestingDepth = Math.max(
-        state.maxNestingDepth,
-        state.braceDepth - 2
-      );
-    } else if (ch === '}') {
-      state.braceDepth = Math.max(0, state.braceDepth - 1);
-    }
-  }
-}
-
-/**
- * Fallback brace-depth heuristic parser for Java and other C-style files.
- */
-function analyzeBraceHeuristic(content: string): ComplexityMetrics {
-  const stripped = content
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/.*$/gm, '');
-
-  let cyclomaticComplexity = 1;
-  let cognitiveComplexity = 0;
-  const braceState = { braceDepth: 0, maxNestingDepth: 0 };
-
-  for (const rawLine of stripped.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-
-    const nesting = Math.max(0, braceState.braceDepth - 2);
-    const branchMatches = line.match(
-      /\b(if|for|while|case|catch)\b|&&|\|\||\?/g
-    );
-    cyclomaticComplexity += branchMatches?.length ?? 0;
-
-    if (/\belse\s+if\b/.test(line)) {
-      cognitiveComplexity += 1;
-    } else if (/\b(if|for|while|switch|catch)\b/.test(line)) {
-      cognitiveComplexity += 1 + nesting;
-    } else if (/\belse\b/.test(line)) {
-      cognitiveComplexity += 1;
-    }
-
-    if (/&&|\|\|/.test(line)) {
-      cognitiveComplexity += 1;
-    }
-
-    updateBraceDepth(line, braceState);
-  }
-
-  return {
-    cyclomaticComplexity,
-    cognitiveComplexity,
-    maxNestingDepth: braceState.maxNestingDepth,
-  };
 }
 
 function computeOffenderScore(metrics: {
@@ -302,15 +195,9 @@ function measureFileSync(file: SourceFile): {
     return { analysisMode: 'ast', metrics: analyzeWithTypeScriptAST(file) };
   }
   if (file.language === 'py') {
-    return {
-      analysisMode: 'heuristic',
-      metrics: analyzePythonHeuristic(file.content),
-    };
+    return { analysisMode: 'heuristic', metrics: analyzePythonHeuristic(file.content) };
   }
-  return {
-    analysisMode: 'heuristic',
-    metrics: analyzeBraceHeuristic(file.content),
-  };
+  return { analysisMode: 'heuristic', metrics: analyzeBraceHeuristic(file.content) };
 }
 
 async function measureFileAsync(file: SourceFile): Promise<{
@@ -322,13 +209,8 @@ async function measureFileAsync(file: SourceFile): Promise<{
   }
 
   if (file.language === 'py' || file.language === 'java') {
-    const astMetrics = await analyzeWithTreeSitterAST(
-      file.language,
-      file.content
-    );
-    if (astMetrics) {
-      return { analysisMode: 'ast', metrics: astMetrics };
-    }
+    const astMetrics = await analyzeWithTreeSitterAST(file.language, file.content);
+    if (astMetrics) return { analysisMode: 'ast', metrics: astMetrics };
   }
 
   return measureFileSync(file);
@@ -361,17 +243,22 @@ function buildFileComplexity(
   };
 }
 
-export function analyzeFilesComplexity(
-  files: SourceFile[],
+function buildDegreeMap(
   graph?: DependencyGraphResult
-): FileComplexity[] {
-  const degreeMap = new Map(
+): Map<string, { fanIn: number; fanOut: number }> {
+  return new Map(
     (graph?.nodes ?? []).map((node) => [
       node.path,
       { fanIn: node.inDegree, fanOut: node.outDegree },
     ])
   );
+}
 
+export function analyzeFilesComplexity(
+  files: SourceFile[],
+  graph?: DependencyGraphResult
+): FileComplexity[] {
+  const degreeMap = buildDegreeMap(graph);
   return files.map((file) => {
     const { analysisMode, metrics } = measureFileSync(file);
     const degrees = degreeMap.get(file.path) ?? { fanIn: 0, fanOut: 0 };
@@ -383,13 +270,7 @@ export async function analyzeFilesComplexityAsync(
   files: SourceFile[],
   graph?: DependencyGraphResult
 ): Promise<FileComplexity[]> {
-  const degreeMap = new Map(
-    (graph?.nodes ?? []).map((node) => [
-      node.path,
-      { fanIn: node.inDegree, fanOut: node.outDegree },
-    ])
-  );
-
+  const degreeMap = buildDegreeMap(graph);
   return Promise.all(
     files.map(async (file) => {
       const { analysisMode, metrics } = await measureFileAsync(file);

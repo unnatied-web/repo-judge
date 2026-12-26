@@ -87,7 +87,7 @@ export default function SecurityChecklist({
               }}
             >
               <Lock className="h-3 w-3" />
-              All 5 Checks Passed
+              All 7 Checks Passed
             </span>
           ) : (
             <>
