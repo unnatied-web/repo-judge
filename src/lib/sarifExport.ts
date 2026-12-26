@@ -1,6 +1,6 @@
 import type { AuditReport, SecuritySeverity } from './types';
 
-export interface SarifRule {
+interface SarifRule {
   id: string;
   name: string;
   shortDescription: { text: string };
@@ -12,7 +12,7 @@ export interface SarifRule {
   };
 }
 
-export interface SarifResult {
+interface SarifResult {
   ruleId: string;
   level: 'error' | 'warning' | 'note';
   message: { text: string };
@@ -24,7 +24,7 @@ export interface SarifResult {
   }>;
 }
 
-export interface SarifLog {
+interface SarifLog {
   $schema: string;
   version: '2.1.0';
   runs: Array<{

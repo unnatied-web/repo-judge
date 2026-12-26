@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-export interface AstComplexityMetrics {
+interface AstComplexityMetrics {
   cyclomaticComplexity: number;
   cognitiveComplexity: number;
   maxNestingDepth: number;

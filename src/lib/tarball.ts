@@ -7,7 +7,7 @@ const BLOCK_SIZE = 512;
 const DEFAULT_MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024; // 64 MB gzip-bomb guard
 const DEFAULT_MAX_FILE_CAPTURE_BYTES = 2 * 1024 * 1024; // 2 MB max per file in memory
 
-export interface TarFileEntry {
+interface TarFileEntry {
   path: string;
   size: number;
   /** File bytes if <= maxFileCaptureBytes, otherwise null (path still tracked for security checks) */
@@ -98,7 +98,7 @@ function stripTopLevelDir(rawPath: string): string {
  * Zero-dependency POSIX USTAR + PAX + GNU LongLink tar buffer parser.
  * Strips GitHub's leading `<repo>-<sha>/` directory wrapper automatically.
  */
-export function parseTarBuffer(
+function parseTarBuffer(
   tarBuffer: Buffer,
   options?: {
     stripRootDir?: boolean;

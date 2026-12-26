@@ -15,32 +15,11 @@ const SCRIPT_KIND_MAP: Partial<Record<SupportedLanguage, ts.ScriptKind>> = {
 };
 
 const ENTRY_POINT_BASENAMES = new Set([
-  'page',
-  'layout',
-  'loading',
-  'error',
-  'global-error',
-  'not-found',
-  'template',
-  'default',
-  'route',
-  'middleware',
-  'proxy',
-  'instrumentation',
-  'robots',
-  'sitemap',
-  'manifest',
-  'opengraph-image',
-  'twitter-image',
-  'icon',
-  'apple-icon',
-  '_app',
-  '_document',
-  '_error',
-  'index',
-  'main',
-  'server',
-  'app',
+  'page', 'layout', 'loading', 'error', 'global-error', 'not-found',
+  'template', 'default', 'route', 'middleware', 'proxy', 'instrumentation',
+  'robots', 'sitemap', 'manifest', 'opengraph-image', 'twitter-image',
+  'icon', 'apple-icon', '_app', '_document', '_error', 'index',
+  'main', 'server', 'app',
 ]);
 
 const EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
@@ -55,17 +34,15 @@ interface DeclaredExport {
 
 function isIgnoredForUnusedExports(filePath: string): boolean {
   const lower = filePath.toLowerCase();
-  if (
+  const isSpecialPath =
     /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/.test(lower) ||
     /(^|\/)__tests__\//.test(lower) ||
     /^tests?\//.test(lower) ||
     /\.config\.(ts|js|mjs|cjs)$/.test(lower) ||
     /\.d\.ts$/.test(lower) ||
-    /(^|\/)pages\/api\//.test(lower) ||
-    /(^|\/)app\/api\//.test(lower)
-  ) {
-    return true;
-  }
+    /(^|\/)(pages|app)\/api\//.test(lower);
+
+  if (isSpecialPath) return true;
 
   const fileName = lower.split('/').pop() ?? '';
   const baseName = fileName.replace(/\.(tsx?|jsx?|mjs|cjs)$/, '');
@@ -76,11 +53,8 @@ function normalizePosix(parts: string[]): string {
   const stack: string[] = [];
   for (const part of parts) {
     if (!part || part === '.') continue;
-    if (part === '..') {
-      stack.pop();
-    } else {
-      stack.push(part);
-    }
+    if (part === '..') stack.pop();
+    else stack.push(part);
   }
   return stack.join('/');
 }
@@ -91,19 +65,17 @@ function resolveCandidate(
 ): string | null {
   if (fileSet.has(candidateBase)) return candidateBase;
 
-  // Handle TypeScript ESM imports written with .js/.jsx pointing to .ts/.tsx
   const strippedJs = candidateBase.replace(/\.(mjs|cjs|jsx?)$/i, '');
-  for (const ext of EXTENSIONS) {
-    if (fileSet.has(strippedJs + ext)) return strippedJs + ext;
-  }
+  const directHit = EXTENSIONS.map((ext) => strippedJs + ext).find((p) =>
+    fileSet.has(p)
+  );
+  if (directHit) return directHit;
 
-  for (const ext of EXTENSIONS) {
-    if (fileSet.has(`${candidateBase}/index${ext}`)) {
-      return `${candidateBase}/index${ext}`;
-    }
-  }
-
-  return null;
+  return (
+    EXTENSIONS.map((ext) => `${candidateBase}/index${ext}`).find((p) =>
+      fileSet.has(p)
+    ) ?? null
+  );
 }
 
 function resolveImportTarget(
@@ -117,213 +89,201 @@ function resolveImportTarget(
     return resolveCandidate(joined, fileSet);
   }
 
-  if (specifier.startsWith('@/')) {
-    const rest = specifier.slice(2);
+  if (specifier.startsWith('@/') || specifier.startsWith('~/')) {
+    const rest = specifier.slice(2).split('/');
     return (
-      resolveCandidate(normalizePosix(['src', ...rest.split('/')]), fileSet) ??
-      resolveCandidate(normalizePosix(rest.split('/')), fileSet)
-    );
-  }
-
-  if (specifier.startsWith('~/')) {
-    const rest = specifier.slice(2);
-    return (
-      resolveCandidate(normalizePosix(['src', ...rest.split('/')]), fileSet) ??
-      resolveCandidate(normalizePosix(rest.split('/')), fileSet)
+      resolveCandidate(normalizePosix(['src', ...rest]), fileSet) ??
+      resolveCandidate(normalizePosix(rest), fileSet)
     );
   }
 
   return null;
 }
 
-function hasExportModifier(node: ts.Node): boolean {
+function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
   if (!ts.canHaveModifiers(node)) return false;
-  const modifiers = ts.getModifiers(node);
-  return Boolean(
-    modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
-  );
-}
-
-function hasDefaultModifier(node: ts.Node): boolean {
-  if (!ts.canHaveModifiers(node)) return false;
-  const modifiers = ts.getModifiers(node);
-  return Boolean(
-    modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
-  );
+  return Boolean(ts.getModifiers(node)?.some((m) => m.kind === kind));
 }
 
 function getLineNumber(sourceFile: ts.SourceFile, node: ts.Node): number {
-  return sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
+  return (
+    sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1
+  );
+}
+
+function extractModifierExports(
+  filePath: string,
+  sourceFile: ts.SourceFile,
+  stmt: ts.Statement
+): DeclaredExport[] {
+  if (
+    !hasModifier(stmt, ts.SyntaxKind.ExportKeyword) ||
+    hasModifier(stmt, ts.SyntaxKind.DefaultKeyword)
+  ) {
+    return [];
+  }
+
+  const line = getLineNumber(sourceFile, stmt);
+  if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+    return [{ file: filePath, symbol: stmt.name.text, kind: 'function', line }];
+  }
+  if (ts.isClassDeclaration(stmt) && stmt.name) {
+    return [{ file: filePath, symbol: stmt.name.text, kind: 'class', line }];
+  }
+  if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
+    return [{ file: filePath, symbol: stmt.name.text, kind: 'type', line }];
+  }
+  if (ts.isEnumDeclaration(stmt)) {
+    return [{ file: filePath, symbol: stmt.name.text, kind: 'enum', line }];
+  }
+  if (!ts.isVariableStatement(stmt)) return [];
+
+  return stmt.declarationList.declarations
+    .filter((decl): decl is ts.VariableDeclaration & { name: ts.Identifier } =>
+      ts.isIdentifier(decl.name)
+    )
+    .map((decl) => ({
+      file: filePath,
+      symbol: decl.name.text,
+      kind: 'variable' as const,
+      line: getLineNumber(sourceFile, decl),
+    }));
+}
+
+function extractNamedExportList(
+  filePath: string,
+  sourceFile: ts.SourceFile,
+  stmt: ts.Statement
+): DeclaredExport[] {
+  if (
+    !ts.isExportDeclaration(stmt) ||
+    stmt.moduleSpecifier ||
+    !stmt.exportClause ||
+    !ts.isNamedExports(stmt.exportClause)
+  ) {
+    return [];
+  }
+
+  return stmt.exportClause.elements.map((spec) => ({
+    file: filePath,
+    symbol: spec.name.text,
+    kind: 'variable' as const,
+    line: getLineNumber(sourceFile, spec),
+  }));
 }
 
 function extractExportsFromAst(
   file: SourceFile,
   sourceFile: ts.SourceFile
 ): DeclaredExport[] {
-  const exportsList: DeclaredExport[] = [];
-
-  for (const stmt of sourceFile.statements) {
-    if (hasExportModifier(stmt) && !hasDefaultModifier(stmt)) {
-      if (ts.isFunctionDeclaration(stmt) && stmt.name) {
-        exportsList.push({
-          file: file.path,
-          symbol: stmt.name.text,
-          kind: 'function',
-          line: getLineNumber(sourceFile, stmt),
-        });
-      } else if (ts.isClassDeclaration(stmt) && stmt.name) {
-        exportsList.push({
-          file: file.path,
-          symbol: stmt.name.text,
-          kind: 'class',
-          line: getLineNumber(sourceFile, stmt),
-        });
-      } else if (ts.isInterfaceDeclaration(stmt)) {
-        exportsList.push({
-          file: file.path,
-          symbol: stmt.name.text,
-          kind: 'type',
-          line: getLineNumber(sourceFile, stmt),
-        });
-      } else if (ts.isTypeAliasDeclaration(stmt)) {
-        exportsList.push({
-          file: file.path,
-          symbol: stmt.name.text,
-          kind: 'type',
-          line: getLineNumber(sourceFile, stmt),
-        });
-      } else if (ts.isEnumDeclaration(stmt)) {
-        exportsList.push({
-          file: file.path,
-          symbol: stmt.name.text,
-          kind: 'enum',
-          line: getLineNumber(sourceFile, stmt),
-        });
-      } else if (ts.isVariableStatement(stmt)) {
-        for (const decl of stmt.declarationList.declarations) {
-          if (ts.isIdentifier(decl.name)) {
-            exportsList.push({
-              file: file.path,
-              symbol: decl.name.text,
-              kind: 'variable',
-              line: getLineNumber(sourceFile, decl),
-            });
-          }
-        }
-      }
-    }
-
-    // Named local export list: `export { foo, bar as baz }` (without `from`)
-    if (
-      ts.isExportDeclaration(stmt) &&
-      !stmt.moduleSpecifier &&
-      stmt.exportClause &&
-      ts.isNamedExports(stmt.exportClause)
-    ) {
-      for (const spec of stmt.exportClause.elements) {
-        exportsList.push({
-          file: file.path,
-          symbol: spec.name.text,
-          kind: 'variable',
-          line: getLineNumber(sourceFile, spec),
-        });
-      }
-    }
-  }
-
-  return exportsList;
+  return sourceFile.statements.flatMap((stmt) => [
+    ...extractModifierExports(file.path, sourceFile, stmt),
+    ...extractNamedExportList(file.path, sourceFile, stmt),
+  ]);
 }
 
-function collectUsedImportsFromAst(
-  file: SourceFile,
-  sourceFile: ts.SourceFile,
+function markSymbolUsed(
+  usedSymbolsByFile: Map<string, Set<string>>,
+  targetFile: string,
+  symbol: string
+): void {
+  let set = usedSymbolsByFile.get(targetFile);
+  if (!set) {
+    set = new Set<string>();
+    usedSymbolsByFile.set(targetFile, set);
+  }
+  set.add(symbol);
+}
+
+function collectImportStmt(
+  fromPath: string,
+  stmt: ts.Statement,
   fileSet: Set<string>,
   usedSymbolsByFile: Map<string, Set<string>>,
   wildcardUsedFiles: Set<string>
 ): void {
-  const markSymbol = (targetFile: string, symbol: string) => {
-    let set = usedSymbolsByFile.get(targetFile);
-    if (!set) {
-      set = new Set<string>();
-      usedSymbolsByFile.set(targetFile, set);
-    }
-    set.add(symbol);
-  };
-
-  for (const stmt of sourceFile.statements) {
-    // `import ... from './target'`
-    if (
-      ts.isImportDeclaration(stmt) &&
-      ts.isStringLiteral(stmt.moduleSpecifier)
-    ) {
-      const target = resolveImportTarget(
-        file.path,
-        stmt.moduleSpecifier.text,
-        fileSet
-      );
-      if (!target || !stmt.importClause) continue;
-
-      const bindings = stmt.importClause.namedBindings;
-      if (bindings) {
-        if (ts.isNamespaceImport(bindings)) {
-          wildcardUsedFiles.add(target);
-        } else if (ts.isNamedImports(bindings)) {
-          for (const el of bindings.elements) {
-            const exportedName = el.propertyName?.text ?? el.name.text;
-            markSymbol(target, exportedName);
-          }
-        }
-      }
-    }
-
-    // Re-exports: `export { a } from './target'` or `export * from './target'`
-    if (
-      ts.isExportDeclaration(stmt) &&
-      stmt.moduleSpecifier &&
-      ts.isStringLiteral(stmt.moduleSpecifier)
-    ) {
-      const target = resolveImportTarget(
-        file.path,
-        stmt.moduleSpecifier.text,
-        fileSet
-      );
-      if (!target) continue;
-
-      if (!stmt.exportClause || ts.isNamespaceExport(stmt.exportClause)) {
-        wildcardUsedFiles.add(target);
-      } else if (ts.isNamedExports(stmt.exportClause)) {
-        for (const el of stmt.exportClause.elements) {
-          const exportedName = el.propertyName?.text ?? el.name.text;
-          markSymbol(target, exportedName);
-        }
-      }
-    }
+  if (
+    !ts.isImportDeclaration(stmt) ||
+    !ts.isStringLiteral(stmt.moduleSpecifier) ||
+    !stmt.importClause?.namedBindings
+  ) {
+    return;
   }
 
-  // Catch dynamic `import('./target')` or `require('./target')`
-  const visitDynamic = (node: ts.Node) => {
-    if (ts.isCallExpression(node) && node.arguments.length >= 1) {
-      const firstArg = node.arguments[0];
-      if (ts.isStringLiteral(firstArg)) {
-        const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
-        const isRequire =
-          ts.isIdentifier(node.expression) && node.expression.text === 'require';
-        if (isDynamicImport || isRequire) {
-          const target = resolveImportTarget(file.path, firstArg.text, fileSet);
-          if (target) wildcardUsedFiles.add(target);
-        }
+  const target = resolveImportTarget(fromPath, stmt.moduleSpecifier.text, fileSet);
+  if (!target) return;
+
+  const bindings = stmt.importClause.namedBindings;
+  if (ts.isNamespaceImport(bindings)) {
+    wildcardUsedFiles.add(target);
+    return;
+  }
+
+  for (const el of bindings.elements) {
+    markSymbolUsed(usedSymbolsByFile, target, el.propertyName?.text ?? el.name.text);
+  }
+}
+
+function collectReExportStmt(
+  fromPath: string,
+  stmt: ts.Statement,
+  fileSet: Set<string>,
+  usedSymbolsByFile: Map<string, Set<string>>,
+  wildcardUsedFiles: Set<string>
+): void {
+  if (
+    !ts.isExportDeclaration(stmt) ||
+    !stmt.moduleSpecifier ||
+    !ts.isStringLiteral(stmt.moduleSpecifier)
+  ) {
+    return;
+  }
+
+  const target = resolveImportTarget(fromPath, stmt.moduleSpecifier.text, fileSet);
+  if (!target) return;
+
+  if (!stmt.exportClause || ts.isNamespaceExport(stmt.exportClause)) {
+    wildcardUsedFiles.add(target);
+    return;
+  }
+
+  for (const el of stmt.exportClause.elements) {
+    markSymbolUsed(usedSymbolsByFile, target, el.propertyName?.text ?? el.name.text);
+  }
+}
+
+function collectDynamicImports(
+  fromPath: string,
+  sourceFile: ts.SourceFile,
+  fileSet: Set<string>,
+  wildcardUsedFiles: Set<string>
+): void {
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      node.arguments.length >= 1 &&
+      ts.isStringLiteral(node.arguments[0])
+    ) {
+      const isDyn = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const isReq =
+        ts.isIdentifier(node.expression) && node.expression.text === 'require';
+      if (isDyn || isReq) {
+        const target = resolveImportTarget(
+          fromPath,
+          node.arguments[0].text,
+          fileSet
+        );
+        if (target) wildcardUsedFiles.add(target);
       }
     }
-    ts.forEachChild(node, visitDynamic);
+    ts.forEachChild(node, visit);
   };
 
-  visitDynamic(sourceFile);
+  visit(sourceFile);
 }
 
 /**
  * Symbol-level dead-code analyzer for JS/TS using the TypeScript Compiler AST.
- * Finds named exports in non-entry modules that are never imported or re-exported
- * anywhere in the analyzed repository.
  */
 export function analyzeUnusedExports(files: SourceFile[]): UnusedExportReport {
   const tsJsFiles = files.filter((f) => TS_JS_LANGUAGES.has(f.language));
@@ -332,48 +292,37 @@ export function analyzeUnusedExports(files: SourceFile[]): UnusedExportReport {
   }
 
   const fileSet = new Set(tsJsFiles.map((f) => f.path));
-  const parsedFiles = tsJsFiles.map((file) => ({
-    file,
-    ast: ts.createSourceFile(
+  const declaredExports: DeclaredExport[] = [];
+  const usedSymbolsByFile = new Map<string, Set<string>>();
+  const wildcardUsedFiles = new Set<string>();
+
+  for (const file of tsJsFiles) {
+    const ast = ts.createSourceFile(
       file.path,
       file.content,
       ts.ScriptTarget.Latest,
       true,
       SCRIPT_KIND_MAP[file.language] ?? ts.ScriptKind.TS
-    ),
-  }));
-
-  const declaredExports: DeclaredExport[] = [];
-  const usedSymbolsByFile = new Map<string, Set<string>>();
-  const wildcardUsedFiles = new Set<string>();
-
-  for (const { file, ast } of parsedFiles) {
-    collectUsedImportsFromAst(
-      file,
-      ast,
-      fileSet,
-      usedSymbolsByFile,
-      wildcardUsedFiles
     );
+
+    for (const stmt of ast.statements) {
+      collectImportStmt(file.path, stmt, fileSet, usedSymbolsByFile, wildcardUsedFiles);
+      collectReExportStmt(file.path, stmt, fileSet, usedSymbolsByFile, wildcardUsedFiles);
+    }
+    collectDynamicImports(file.path, ast, fileSet, wildcardUsedFiles);
 
     if (!isIgnoredForUnusedExports(file.path)) {
       declaredExports.push(...extractExportsFromAst(file, ast));
     }
   }
 
-  const unused: UnusedExportItem[] = [];
-  for (const exp of declaredExports) {
-    if (wildcardUsedFiles.has(exp.file)) continue;
-    const usedInFile = usedSymbolsByFile.get(exp.file);
-    if (usedInFile?.has(exp.symbol)) continue;
-
-    unused.push({
-      file: exp.file,
-      symbol: exp.symbol,
-      kind: exp.kind,
-      line: exp.line,
-    });
-  }
+  const unused: UnusedExportItem[] = declaredExports
+    .filter(
+      (exp) =>
+        !wildcardUsedFiles.has(exp.file) &&
+        !usedSymbolsByFile.get(exp.file)?.has(exp.symbol)
+    )
+    .map(({ file, symbol, kind, line }) => ({ file, symbol, kind, line }));
 
   return {
     totalExports: declaredExports.length,
