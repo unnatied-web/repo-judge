@@ -16,8 +16,10 @@ export const metadata: Metadata = {
   title: "Unnatied's RepoJudge",
   description:
     "Static DSA code auditor, DevSecOps security gate, and cloud AI recruiter verdict for public GitHub repositories.",
+  verification: {
+    google: "HVgC5BmmrrdFYgc8BpShgAIdl4HLPjNsY_O5PTCIlLY",
+  },
 };
-
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
